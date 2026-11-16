@@ -52,7 +52,7 @@ public class NwsClientHttpBehaviorTests
         // reaches the (stub) network.
         await FluentActions.Awaiting(() => client.GetPointAsync(36.3525, -94.2188))
             .Should().ThrowAsync<InvalidOperationException>()
-            .WithMessage("*UserAgent*not configured*");
+            .WithMessage("*NwsUserAgent*not configured*");
         handler.Calls.Should().Be(0);
     }
 
@@ -132,7 +132,7 @@ public class NwsClientHttpBehaviorTests
     private static WeatherOptions Options(string userAgent = UserAgent) => new()
     {
         BaseUrl = "https://nws.test",
-        UserAgent = userAgent,
+        NwsUserAgent = userAgent,
         TimeoutSeconds = 0,
     };
 

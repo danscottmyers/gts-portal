@@ -25,6 +25,10 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Portal.Api\Portal.Api.csproj" />
     <ProjectReference Include="..\..\src\Portal.Core\Portal.Core.csproj" />
+    <!-- The weather endpoint suite replays the SAME recorded NWS fixtures the
+         module tests pin their mapping against — loading them from the
+         Weather.Tests assembly keeps one copy of the fixtures per payload. -->
+    <ProjectReference Include="..\Portal.Modules.Weather.Tests\Portal.Modules.Weather.Tests.csproj" />
   </ItemGroup>
 
 </Project>

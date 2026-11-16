@@ -1,0 +1,64 @@
+{
+  "result": {
+    "input": {
+      "address": "102 SE 8th St, Bentonville, AR"
+    },
+    "addressComponents": [
+      {
+        "city": "Bentonville",
+        "state": "AR"
+      }
+    ],
+    "addressMatches": [
+      {
+        "matchedAddress": "102 SE 8th St, BENTONVILLE, AR, 72712",
+        "coordinates": {
+          "x": -94.20812,
+          "y": 36.37285
+        }
+      },
+      {
+        "matchedAddress": "1202 SE 28th St, BENTONVILLE, AR, 72712",
+        "coordinates": {
+          "x": -94.19742,
+          "y": 36.34851
+        }
+      },
+      {
+        "matchedAddress": "2502 SE 14th St, BENTONVILLE, AR, 72712",
+        "coordinates": {
+          "x": -94.20311,
+          "y": 36.35488
+        }
+      },
+      {
+        "matchedAddress": "805 SE Moberly Ln, BENTONVILLE, AR, 72712",
+        "coordinates": {
+          "x": -94.21247,
+          "y": 36.36502
+        }
+      },
+      {
+        "matchedAddress": "1400 SE Walton Blvd, BENTONVILLE, AR, 72712",
+        "coordinates": {
+          "x": -94.19798,
+          "y": 36.34487
+        }
+      },
+      {
+        "matchedAddress": "2904 SE J St, BENTONVILLE, AR, 72712",
+        "coordinates": {
+          "x": -94.19589,
+          "y": 36.34513
+        }
+      },
+      {
+        "matchedAddress": "1901 SE S St, BENTONVILLE, AR, 72712",
+        "coordinates": {
+          "x": -94.20145,
+          "y": 36.34433
+        }
+      }
+    ]
+  }
+}

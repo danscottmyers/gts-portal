@@ -15,7 +15,7 @@ namespace Portal.Modules.Weather.Nws;
 /// <see cref="TodayWeatherReport"/>.
 ///
 /// NWS API policy requires an identifying <c>User-Agent</c> on every request;
-/// the value comes from <see cref="WeatherOptions.UserAgent"/>
+/// the value comes from <see cref="WeatherOptions.NwsUserAgent"/>
 /// (<c>Weather:NwsUserAgent</c>) and is stamped per request so it cannot be
 /// dropped by shared-handler defaults.
 /// </summary>
@@ -243,13 +243,13 @@ public sealed class NwsClient
         // value is a configuration error and fails loudly at first use: a
         // silent skip would send unidentified traffic until NWS starts
         // rejecting it.
-        if (string.IsNullOrWhiteSpace(_options.UserAgent))
+        if (string.IsNullOrWhiteSpace(_options.NwsUserAgent))
         {
             throw new InvalidOperationException(
-                $"Weather:{nameof(WeatherOptions.UserAgent)} is not configured — the NWS API requires an identifying User-Agent.");
+                $"Weather:{nameof(WeatherOptions.NwsUserAgent)} is not configured — the NWS API requires an identifying User-Agent.");
         }
 
-        request.Headers.UserAgent.ParseAdd(_options.UserAgent);
+        request.Headers.UserAgent.ParseAdd(_options.NwsUserAgent);
 
         // Per-request budget from options; links the caller's cancellation so
         // an aborted request stops immediately. The budget covers the whole

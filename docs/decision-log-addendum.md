@@ -242,3 +242,94 @@ client and report mapping; each one constrains Task 9's endpoint work.
   hero/hourly surfaces show tomorrow. Accepted as specified (first
   overlapping period wins); if the frontend wants day-specific prose for
   `isTomorrow` reports, that is a deliberate mapping change, not drift.
+
+## 2026-11-16 — Weather + geocoder endpoints with caching (Task 9)
+
+- **The endpoint mapping lives in `Portal.Api`, not the module (plan
+  deviation).** The plan's Task 9 file list put `WeatherEndpoints.cs` in
+  `Portal.Modules.Weather`, but the envelope helpers
+  (`OkEnvelope`/`FailEnvelope`) live in `Portal.Api`, and the module cannot
+  reference the host without a circular reference (`Portal.Api` references
+  `Portal.Modules.Weather`). The module therefore exposes everything
+  NWS-shaped — `AddWeatherModule` (options + clock + cache + typed
+  HttpClients + resilience), `WeatherService` (orchestration) and
+  `CensusGeocoderClient` — while `Portal.Api/Endpoints/WeatherEndpoints.cs`
+  maps the two routes, the wire error codes/messages and the request
+  validation, mirroring `MeEndpoints`. The host still knows nothing about
+  NWS internals: it sees only `WeatherService`'s result records.
+- **Cache granularity: the ASSEMBLED report is cached, not the three feed
+  payloads.** Design §7 names "forecasts cached 10 min"; the task allowed
+  either shape. Choice: `IMemoryCache` holds (a) the parsed point→grid
+  resolution for 24h and (b) the assembled `TodayWeatherReport` for
+  `Weather:ReportCacheSeconds` (default 600), both keyed by the ROUNDED
+  coordinate pair (the same 4-decimal invariant rounding the NWS requests
+  use, so one gridpoint is one cache entry and device coordinate noise
+  cannot fragment the cache). Rationale: the report IS the response — a
+  fresh-cache hit then returns the same object, so `observedAt` stays
+  anchored to the moment the data was fetched instead of drifting to every
+  rebuild, and the stale path has exactly one artifact to serve.
+- **`Weather:ReportCacheSeconds` exists as an explicit knob** (0 disables
+  the fresh report cache; the last-good entry is still written). It is a
+  test seam as much as a tuning option: the stale-serve contract can only be
+  observed when the fresh window has expired while the last-good entry
+  survives, and no test can wait ten minutes. Design §11's table lists the
+  required keys; this (like `Weather:BaseUrl`) is optional tuning with a
+  production-sensible default.
+- **Last-good serving:** the last SUCCESSFUL report per location is kept
+  24h under its own key. On an upstream failure with a fresh-cache miss it
+  is returned with its original `observedAt` — the timestamp IS the "as of"
+  marker; no separate stale flag was added (design.md §7/§9 did not specify
+  one). The 24h ceiling bounds both staleness (a "today" report older than a
+  day no longer describes today) and cache growth. Last-good entries are
+  never written back into the fresh cache, so recovery is immediate: the
+  first request after the upstream recovers rebuilds.
+- **Cache writes sit OUTSIDE the upstream-failure classifier.** The service
+  catches any non-cancellation exception from the upstream fetch/build region
+  as an upstream failure (network, status, breaker-open, malformed payload —
+  the stale/502 path), but the `IMemoryCache.Set` calls are placed after that
+  try. This was not hypothetical: a zero relative-expiration value throws
+  `ArgumentOutOfRangeException` in .NET 8, and the first draft (writes inside
+  the try) classified that local bug as "NWS unavailable" and answered 502.
+  A cache failure is our bug and must surface as a 500, not masquerade as an
+  upstream outage.
+- **Cancellation contract, implemented:** the service's exception filter
+  treats an `OperationCanceledException` as a client disconnect — and lets it
+  propagate to `GlobalErrorMiddleware`'s carve-out — when it is bound to the
+  request's own abort token OR arrives after that token has fired; every
+  other cancellation is the upstream path's linked-token timeout (Task 8
+  decision log) and takes the stale/502 path. The second clause matters
+  because the per-request timeout lives inside `NwsClient.SendAsync` as a
+  LINKED token: when a client disconnects mid-fetch, the surfaced OCE carries
+  the linked token, not `HttpContext.RequestAborted`, and only the
+  `IsCancellationRequested` check sees the disconnect.
+- **Data-payload instants serialize in the meta format.** The envelope
+  serializer previously had no `DateTime` converter, so data instants
+  (`observedAt`, `hourly[].time`) rendered in System.Text.Json's
+  round-trippable form — which drops the fraction entirely when the
+  milliseconds are zero. Decision: data payloads now use the SAME invariant
+  `yyyy-MM-ddTHH:mm:ss.fffZ` shape as `meta.timestamp` (API-wide
+  consistency with the Ashley API standard's fixed timestamp shape),
+  implemented as private `DateTime`/`DateTime?` converters in
+  `EnvelopeResult.SerializerOptions`, pinned by a unit test on
+  `OkEnvelope` and end-to-end by the weather happy-path test (pinned clock
+  at 19:45:00.000Z). Kind handling mirrors `EnvelopeMeta.FormatTimestamp`
+  (Utc passes through, Local converts, Unspecified is treated as UTC).
+- **Geocoder options keys:** `Weather:GeocoderBaseUrl` (default
+  `https://geocoding.geo.census.gov`, overridable like `Weather:BaseUrl`)
+  and `Weather:GeocoderTimeoutSeconds` (default 5). One retry, NO circuit
+  breaker — a search is an interactive fallback, and the breaker's fast-fail
+  would add a failure mode nothing consumes.
+- **The E2E 403 uses the production envelope writer.** The test scheme has
+  no forbidden events, so a policy failure would otherwise surface as the
+  framework's bare 403 and the envelope assertion would be untestable.
+  `WeatherPortalApiFactory` post-configures
+  `AuthenticationOptions.DefaultForbidScheme` to the JwtBearer scheme, so the
+  real `OnForbidden` writer produces the 403 while authentication still runs
+  under the header-driven test scheme.
+- **The endpoint suite replays the module's fixtures in place.** Rather than
+  duplicating the four recorded NWS JSONs, `Portal.Api.Tests` references
+  `Portal.Modules.Weather.Tests` and reads its embedded resources through the
+  (now `InternalsVisibleTo`-shared) `NwsFixtures` loader — one copy of each
+  payload stays canonical. The clock is likewise pinned per factory
+  (`TestClock`), because with the real clock the fixture-driven report's
+  "today" window (and alert expiry) is a moving target.

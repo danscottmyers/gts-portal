@@ -89,9 +89,16 @@ internal sealed class EnvelopeResult : IResult
 {
     // Payload objects under `data` and `details` serialize camelCase; the
     // envelope's own property names are pinned by JsonPropertyName above.
+    // The instant converters render data-payload DateTimes in the SAME fixed
+    // .fffZ form as meta.timestamp — one timestamp shape across the whole API.
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Converters =
+        {
+            UtcInstantConverter.Instance,
+            NullableUtcInstantConverter.Instance,
+        },
     };
 
     private readonly int _statusCode;
@@ -132,6 +139,54 @@ internal sealed class EnvelopeResult : IResult
 
         httpContext.Response.StatusCode = _statusCode;
         await httpContext.Response.WriteAsJsonAsync(envelope, SerializerOptions);
+    }
+
+    /// <summary>
+    /// Data-payload DateTime members render in the invariant
+    /// <c>yyyy-MM-ddTHH:mm:ss.fffZ</c> instant form (the same shape
+    /// <see cref="EnvelopeMeta.FormatTimestamp"/> gives meta.timestamp), so
+    /// every instant in an API response looks alike and the fraction is
+    /// never silently dropped when it is zero. Kind handling follows the
+    /// project-wide UTC contract: Utc passes through, Local converts,
+    /// Unspecified is treated as UTC. Response-only — reads parse normally
+    /// but the envelope serializer is never used to deserialize.
+    /// </summary>
+    private sealed class UtcInstantConverter : JsonConverter<DateTime>
+    {
+        public static readonly UtcInstantConverter Instance = new();
+
+        public override DateTime Read(
+            ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            reader.GetDateTime();
+
+        public override void Write(
+            Utf8JsonWriter writer, DateTime value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(EnvelopeMeta.FormatTimestamp(value));
+    }
+
+    /// <summary>Nullable twin — a null payload member stays null on the wire.</summary>
+    private sealed class NullableUtcInstantConverter : JsonConverter<DateTime?>
+    {
+        public static readonly NullableUtcInstantConverter Instance = new();
+
+        public override DateTime? Read(
+            ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            reader.TokenType == JsonTokenType.Null
+                ? null
+                : UtcInstantConverter.Instance.Read(ref reader, typeToConvert, options);
+
+        public override void Write(
+            Utf8JsonWriter writer, DateTime? value, JsonSerializerOptions options)
+        {
+            if (value.HasValue)
+            {
+                UtcInstantConverter.Instance.Write(writer, value.Value, options);
+            }
+            else
+            {
+                writer.WriteNullValue();
+            }
+        }
     }
 }
 

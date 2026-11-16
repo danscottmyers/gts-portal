@@ -29,4 +29,10 @@
     <ProjectReference Include="..\..\src\Portal.Core\Portal.Core.csproj" />
   </ItemGroup>
 
+  <!-- The fixture loader is internal; the Api endpoint suite replays the same
+       recorded NWS fixtures (no second copy of the payload JSONs). -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Portal.Api.Tests" />
+  </ItemGroup>
+
 </Project>

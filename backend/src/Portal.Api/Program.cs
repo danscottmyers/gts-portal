@@ -7,6 +7,7 @@ using Portal.Api.Endpoints;
 using Portal.Api.Middleware;
 using Portal.Core.Data;
 using Portal.Core.Permissions;
+using Portal.Modules.Weather;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -21,6 +22,12 @@ builder.Services.AddDbContext<PortalDbContext>(options =>
 builder.Services.AddScoped<IRoleResolver, RoleResolver>();
 builder.Services.AddSingleton<SeedAdminMatcher>();
 builder.Services.AddScoped<IAuthorizationHandler, SubAppRoleHandler>();
+
+// The weather module owns everything NWS-shaped (design.md §5/§7): options
+// with fail-fast validation, the typed upstream clients with their resilience
+// chains, the report cache and the request-facing service. The host only
+// maps its endpoints below.
+builder.Services.AddWeatherModule(builder.Configuration);
 
 // Keycloak JWT bearer (design.md §6): the SPA sends Authorization: Bearer
 // with a Keycloak access token; the API validates issuer, audience and
@@ -92,6 +99,10 @@ app.UseAuthorization();
 // First protected endpoint (Task 6): the caller's identity and effective
 // roles — the SPA Home screen's bootstrap data.
 app.MapMeEndpoints();
+
+// Weather sub-app (Task 9): the today report and the location search, both
+// gated by the per-sub-app role policy and answered in the envelope.
+app.MapWeatherEndpoints();
 
 app.Run();
 

@@ -102,6 +102,28 @@ public class NwsClientMappingTests
     }
 
     [Fact]
+    public void Current_period_selects_the_upcoming_period_within_the_grace_window()
+    {
+        // Arrange — 17:57 CST: the 18:00 period has NOT started yet, but it
+        // lies inside the 5-minute grace window, so LastOrDefault's horizon
+        // includes it and it becomes the current period. This is the grace
+        // window's real observable effect: without it the 17:00 period
+        // (62°F) would keep the hero block for the last minutes before the
+        // hour rolls over.
+        var clock = FakeClock.At("2026-11-16T23:57:00Z");
+
+        // Act
+        var report = BuildReportFromFixtures(clock);
+
+        // Assert — the 18:00 period (58°F), not the 17:00 one (62°F). The
+        // today window itself is unchanged: both periods are today's.
+        report.Current!.TempF.Should().Be(58);
+        report.Current.Condition.Should().Be("Showers And Thunderstorms Likely");
+        report.Hourly.Should().HaveCount(7);
+        report.IsTomorrow.Should().BeFalse();
+    }
+
+    [Fact]
     public void Today_summary_aggregates_high_low_and_max_precip_chance()
     {
         // Arrange + Act

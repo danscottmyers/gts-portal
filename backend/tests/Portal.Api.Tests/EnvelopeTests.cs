@@ -115,6 +115,33 @@ public class EnvelopeTests
     }
 
     [Fact]
+    public async Task Data_date_time_payloads_serialize_in_the_invariant_fffZ_instant_format()
+    {
+        // Arrange — data payloads (e.g. the weather report's observedAt and
+        // hourly times) must render instants in the SAME fixed shape as
+        // meta.timestamp: the default System.Text.Json DateTime writer emits
+        // a round-trippable form that drops the fraction entirely when the
+        // milliseconds happen to be zero, which the standard's fixed
+        // yyyy-MM-ddTHH:mm:ss.fffZ shape forbids.
+        var (context, _) = Capture();
+        var payload = new
+        {
+            observedAt = new DateTime(2026, 1, 2, 3, 4, 5, 0, DateTimeKind.Utc),
+            withFraction = (DateTime?)new DateTime(2026, 1, 2, 3, 4, 5, 123, DateTimeKind.Utc),
+            absent = (DateTime?)null,
+        };
+
+        // Act
+        var document = await ExecuteAsync(Results.Extensions.OkEnvelope(payload), context);
+
+        // Assert
+        var data = document.RootElement.GetProperty("data");
+        data.GetProperty("observedAt").GetString().Should().Be("2026-01-02T03:04:05.000Z");
+        data.GetProperty("withFraction").GetString().Should().Be("2026-01-02T03:04:05.123Z");
+        data.GetProperty("absent").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    [Fact]
     public void Timestamp_format_keeps_three_fractional_digits_even_when_they_are_zero()
     {
         // Arrange — a zero-millisecond instant: the default System.Text.Json
