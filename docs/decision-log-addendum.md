@@ -105,3 +105,67 @@ path: an aborted request, or an `OperationCanceledException` bound to the
 request's own abort token, is logged at Debug and rethrown to the server
 rather than answered with an envelope nobody will read — while cancellation
 from any other source stays an unexpected exception and becomes the safe 500.
+
+## 2026-11-16 — Keycloak auth, seed-admin policy and `/me` (Task 6)
+
+- **`SeedAdminHostedService` dropped (authorized deviation from the plan's
+  file list).** The plan called for a hosted service that writes bootstrap
+  admin rows into `user_sub_app_roles` at startup. Instead,
+  `SubAppRoleHandler` treats a user whose `sub` **or** `preferred_username`
+  claim appears in config `Portal:SeedAdmins` (semicolon-separated, exact
+  match) as a global portal admin — a synthetic role matched at policy time
+  and never persisted. Rationale: the config may list usernames while the
+  roles table keys by GUID `sub`; matching at policy time handles both
+  shapes, is idempotent across restarts, and needs no write path or seeding
+  machinery. If persistence is ever required, Task 7's role-admin endpoints
+  are the natural place to revisit it.
+- **Requirement/attribute pair share one handler.** `SubAppRoleRequirement`
+  is the imperative requirement and `RequireSubAppRoleAttribute` its
+  declarative twin; both implement `ISubAppRoleRequirement`, so the single
+  `SubAppRoleHandler` enforces either form. Construction rejects a blank
+  sub-app key and a None/unknown minimum role — the same loud-guard posture
+  `IRoleResolver` applies to blank inputs, so wiring bugs fail at startup
+  instead of failing per request with a 500. The minimal-API surface is
+  `.RequireSubAppRole(key, minimumRole)` on `IEndpointConventionBuilder`
+  (Tasks 7/9 call this).
+- **JwtBearer composition.** `MapInboundClaims = false` keeps the raw
+  Keycloak claim names (`sub`, `preferred_username`) deterministic for the
+  handler and `/me`. `Authority`, `ValidIssuer` and `ValidAudience` come
+  from configuration only; the four validations the design mandates are
+  stated explicitly even though they are the framework defaults, so the
+  security posture is visible rather than inherited. `RequireHttpsMetadata
+  = false` is applied only under the Development environment check at
+  options-registration time, so the local http realm URL works without
+  committing the relaxation anywhere (the plan sketched the check against
+  `app.Environment`; options are configured before the app exists, so the
+  equivalent `builder.Environment` check runs where the options live).
+- **401/403 envelopes come from the auth events, not the error middleware.**
+  `AuthenticationEnvelopeEvents` wires JwtBearer `OnChallenge` /
+  `OnForbidden` to the envelope via the existing `FailEnvelope` helper. The
+  challenge suppresses the framework's bare 401 — whose `WWW-Authenticate`
+  details would leak token-validation internals — and answers with the
+  envelope as the whole body; the messages are the error standard's safe
+  customer texts (401: "Please check your login credentials and try again.",
+  403: "You don't have permission to access this.").
+- **`API-Version: v1` is stamped globally for `/api/` paths** by
+  `ApiVersionMiddleware` (after routing, before anything writes the
+  response): challenge, error-envelope and plain-404 responses all carry it;
+  non-API paths never do. The Task 5 decision that unmatched routes keep a
+  plain 404 body is unchanged — only the header is added.
+- **`GET /api/v1/me`** returns `{ sub, preferredUsername, roles:
+  [{ subAppKey, role }] }`, roles ordered by sub-app key, wire role names
+  lowercase (`viewer|contributor|admin`) matching design.md §6. The query
+  behind it is the new `IRoleResolver.GetEffectiveRolesAsync` (enabled
+  sub-apps the user has ANY effective role on, default-role access
+  included) with its own Portal.Core.Tests coverage.
+- **Integration-test strategy (no Docker).** The authenticated success smoke
+  swaps the DbContext to the InMemory provider and installs a header-driven
+  test scheme as the default, so `/me` executes end to end; the anonymous
+  factory deliberately keeps Program's Npgsql registration to prove the 401
+  challenge path never resolves the DbContext. The InMemory swap passes an
+  explicit `InMemoryDatabaseRoot` — `AddDbContext` registers scoped options
+  by default, so without a shared root every scope gets its own store and a
+  seed would be invisible to the request pipeline. An end-to-end 403 test
+  waits for the first endpoint that carries the policy (Task 7/9 suites
+  cover every endpoint's 403 path); `OnForbidden` is pinned at the unit
+  level through the real `ForbiddenContext`.

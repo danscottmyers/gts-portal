@@ -8,6 +8,8 @@
   <ItemGroup>
     <PackageReference Include="coverlet.collector" PrivateAssets="all" />
     <PackageReference Include="FluentAssertions" PrivateAssets="all" />
+    <!-- InMemory provider for the authenticated smoke test's DbContext swap. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" PrivateAssets="all" />
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" PrivateAssets="all" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" PrivateAssets="all" />
     <PackageReference Include="Moq" PrivateAssets="all" />

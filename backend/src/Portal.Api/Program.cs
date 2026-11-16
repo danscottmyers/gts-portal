@@ -1,11 +1,72 @@
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+using Portal.Api.Auth;
+using Portal.Api.Endpoints;
 using Portal.Api.Middleware;
 using Portal.Core.Data;
+using Portal.Core.Permissions;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddDbContext<PortalDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString("Portal")));
+
+// design.md §6 — the security core: effective-role resolution from the
+// portal DB, and its authorization handler (resolved from DI per pass, so
+// the scoped resolver flows through).
+builder.Services.AddScoped<IRoleResolver, RoleResolver>();
+builder.Services.AddScoped<IAuthorizationHandler, SubAppRoleHandler>();
+
+// Keycloak JWT bearer (design.md §6): the SPA sends Authorization: Bearer
+// with a Keycloak access token; the API validates issuer, audience and
+// signature against the realm. Values come from configuration providers
+// only — dev defaults in appsettings.Development.json, real values from
+// Key Vault/environment on P6M — nothing is hardcoded here.
+var keycloakAuthority = builder.Configuration["Authentication:Keycloak:Authority"];
+var keycloakAudience = builder.Configuration["Authentication:Keycloak:Audience"];
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        // Raw Keycloak claim names ("sub", "preferred_username") instead of
+        // the JWT handler's inbound claim mapping — the role handler and
+        // /me read deterministic claims.
+        options.MapInboundClaims = false;
+        options.Authority = keycloakAuthority;
+
+        // Pin the validations the design mandates. These are the defaults;
+        // stating them keeps the security posture visible instead of
+        // inherited from a base class nobody reads.
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidIssuer = keycloakAuthority,
+            ValidAudience = keycloakAudience,
+            ValidateIssuer = true,
+            ValidateAudience = true,
+            ValidateLifetime = true,
+            ValidateIssuerSigningKey = true,
+        };
+
+        // Development only: the local Keycloak realm runs on plain http
+        // (http://localhost:8080/realms/...), which the default
+        // RequireHttpsMetadata=true refuses. Non-dev keeps the secure
+        // default; the relaxation lives here next to the options it touches
+        // and is never committed as configuration.
+        if (builder.Environment.IsDevelopment())
+        {
+            options.RequireHttpsMetadata = false;
+        }
+
+        // 401/403 responses are the envelope (Ashley API standard), written
+        // by the auth events themselves — not by GlobalErrorMiddleware,
+        // which owns unexpected exceptions only.
+        options.Events = AuthenticationEnvelopeEvents.Create();
+    });
+
+builder.Services.AddAuthorization();
 
 var app = builder.Build();
 
@@ -14,6 +75,20 @@ var app = builder.Build();
 // fall through to the framework's plain 404 — endpoints wrap themselves in
 // the envelope as they arrive (Tasks 7/9).
 app.UseMiddleware<GlobalErrorMiddleware>();
+
+app.UseRouting();
+
+// API-Version on every /api response (Ashley API standard, versioning
+// headers) — challenge and error responses included. Runs after routing and
+// before any stage writes the response, so header mutation is always safe.
+app.UseMiddleware<ApiVersionMiddleware>();
+
+app.UseAuthentication();
+app.UseAuthorization();
+
+// First protected endpoint (Task 6): the caller's identity and effective
+// roles — the SPA Home screen's bootstrap data.
+app.MapMeEndpoints();
 
 app.Run();
 

@@ -44,4 +44,45 @@ public sealed class RoleResolver(PortalDbContext db) : IRoleResolver
 
         return explicitRole ?? subApp.DefaultRole;
     }
+
+    /// <inheritdoc cref="IRoleResolver.GetEffectiveRolesAsync"/>
+    public async Task<IReadOnlyDictionary<string, SubAppRole>> GetEffectiveRolesAsync(string userSub, CancellationToken cancellationToken = default)
+    {
+        // Same wiring-bug guard as ResolveAsync: a blank subject must never
+        // reach the database and silently produce an empty (all-deny) map.
+        if (string.IsNullOrWhiteSpace(userSub))
+        {
+            throw new ArgumentException("The Keycloak subject of the user is required.", nameof(userSub));
+        }
+
+        // Two queries beat a JOIN for clarity at portal scale: the whole
+        // registry is one small table, and explicit grants per user are few.
+        var enabledSubApps = await db.SubApplications
+            .Where(s => s.Enabled)
+            .ToListAsync(cancellationToken);
+
+        var explicitRoles = await db.UserSubAppRoles
+            .Where(r => r.UserSub == userSub)
+            .ToListAsync(cancellationToken);
+
+        var effective = new Dictionary<string, SubAppRole>();
+
+        foreach (var subApp in enabledSubApps)
+        {
+            var explicitRole = explicitRoles
+                .Where(r => r.SubApplicationId == subApp.Id)
+                .Select(r => (SubAppRole?)r.Role)
+                .OrderByDescending(r => r)
+                .FirstOrDefault();
+
+            var role = explicitRole ?? subApp.DefaultRole;
+
+            if (role is { } granted)
+            {
+                effective[subApp.Key] = granted;
+            }
+        }
+
+        return effective;
+    }
 }

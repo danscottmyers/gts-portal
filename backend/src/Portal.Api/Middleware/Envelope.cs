@@ -16,7 +16,8 @@ public sealed record EnvelopeMeta(
 {
     // "v1" until versioning becomes dynamic (the API standard versions by URL
     // path, /v{major}); move this to configuration if that ever changes.
-    private const string ApiVersion = "v1";
+    // Shared with ApiVersionMiddleware, which stamps it onto /api responses.
+    internal const string ApiVersion = "v1";
 
     // Exactly three fractional digits and a trailing Z, always. The default
     // System.Text.Json DateTime writer emits a round-trippable form that drops
