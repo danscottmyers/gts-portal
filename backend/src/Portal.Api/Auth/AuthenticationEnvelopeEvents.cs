@@ -22,6 +22,14 @@ public static class AuthenticationEnvelopeEvents
     {
         OnChallenge = async context =>
         {
+            // Headers are already on the wire: neither the envelope nor even
+            // a status change is possible, so leave the framework's default
+            // challenge to proceed (do NOT mark handled).
+            if (context.HttpContext.Response.HasStarted)
+            {
+                return;
+            }
+
             // Suppress the default challenge — a bare 401 whose
             // WWW-Authenticate error details would leak token-validation
             // internals — and answer with the envelope as the whole body.
@@ -34,6 +42,12 @@ public static class AuthenticationEnvelopeEvents
         },
         OnForbidden = async context =>
         {
+            // Same HasStarted carve-out: nothing can be written, skip.
+            if (context.HttpContext.Response.HasStarted)
+            {
+                return;
+            }
+
             await WriteAsync(
                 context.HttpContext,
                 StatusCodes.Status403Forbidden,

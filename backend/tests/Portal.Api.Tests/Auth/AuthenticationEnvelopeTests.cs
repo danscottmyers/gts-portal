@@ -4,10 +4,11 @@ using FluentAssertions;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Portal.Api.Auth;
-using Portal.Api.Tests.Auth;
+using Portal.Api.Tests.Middleware;
 
-namespace Portal.Api.Tests.Middleware;
+namespace Portal.Api.Tests.Auth;
 
 /// <summary>
 /// The JwtBearer event set contract: a challenge becomes the 401
@@ -36,7 +37,6 @@ public class AuthenticationEnvelopeEventsTests
         // Assert — the envelope replaces the framework's bare challenge.
         challenge.Handled.Should().BeTrue();
         context.Response.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
-        context.Response.Headers.ContainsKey("WWW-Authenticate").Should().BeFalse();
 
         body.Position = 0;
         using var document = await JsonDocument.ParseAsync(body);
@@ -74,6 +74,48 @@ public class AuthenticationEnvelopeEventsTests
         error.GetProperty("message").GetString().Should().Be("You don't have permission to access this.");
     }
 
+    [Fact]
+    public async Task Challenge_event_after_the_response_started_leaves_the_framework_challenge_intact()
+    {
+        // Arrange — headers are already on the wire: an envelope cannot be
+        // written and setting StatusCode would throw, so the guard must NOT
+        // mark the challenge handled (the framework default proceeds).
+        var events = AuthenticationEnvelopeEvents.Create();
+        var (context, body) = Capture();
+        context.Features.Set<IHttpResponseFeature>(new StartedResponseFeature());
+        var challenge = new JwtBearerChallengeContext(
+            context,
+            new AuthenticationScheme(JwtBearerDefaults.AuthenticationScheme, null, typeof(JwtBearerHandler)),
+            new JwtBearerOptions(),
+            new AuthenticationProperties());
+
+        // Act
+        await events.OnChallenge!(challenge);
+
+        // Assert
+        challenge.Handled.Should().BeFalse();
+        body.Length.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Forbidden_event_after_the_response_started_writes_nothing()
+    {
+        // Arrange
+        var events = AuthenticationEnvelopeEvents.Create();
+        var (context, body) = Capture();
+        context.Features.Set<IHttpResponseFeature>(new StartedResponseFeature());
+        var forbidden = new ForbiddenContext(
+            context,
+            new AuthenticationScheme(JwtBearerDefaults.AuthenticationScheme, null, typeof(JwtBearerHandler)),
+            new JwtBearerOptions());
+
+        // Act
+        await events.OnForbidden!(forbidden);
+
+        // Assert — nothing was attempted, nothing was written.
+        body.Length.Should().Be(0);
+    }
+
     private static (HttpContext Context, MemoryStream Body) Capture()
     {
         var body = new MemoryStream();
@@ -86,7 +128,8 @@ public class AuthenticationEnvelopeEventsTests
 /// Integration tests over the real pipeline (no Docker): an anonymous call
 /// to a protected endpoint is answered by the 401 envelope — the DbContext
 /// stays configured-but-never-connected on this path — the version header
-/// rides on every /api response, and unmatched routes keep their plain 404.
+/// rides on every /api response, unmatched routes keep their plain 404, and
+/// a rejected bearer token proves the suppression on the actual wire.
 /// </summary>
 public class AuthenticationChallengeIntegrationTests
 {
@@ -121,6 +164,36 @@ public class AuthenticationChallengeIntegrationTests
     }
 
     [Fact]
+    public async Task Garbage_bearer_token_returns_the_401_envelope_with_no_www_authenticate_on_the_wire()
+    {
+        // Arrange — a syntactically present but unverifiable token: the
+        // handler tries to fetch realm metadata from the (absent) local
+        // Keycloak, validation fails, and the challenge path runs. This is
+        // the real proof that OnChallenge suppresses the framework's bare
+        // 401 — the WWW-Authenticate error details never reach the wire.
+        await using var factory = new AnonymousPortalApiFactory();
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("Authorization", "Bearer not-a-real-token");
+
+        // Act
+        var response = await client.GetAsync("/api/v1/me");
+
+        // Assert — envelope shape, and NO WWW-Authenticate header at all.
+        response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        response.Headers.Contains("WWW-Authenticate").Should().BeFalse(
+            "the challenge must be fully suppressed; its error details would leak token-validation internals");
+        response.Content.Headers.ContentType!.MediaType.Should().Be("application/json");
+
+        var body = await response.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(body);
+        var error = document.RootElement.GetProperty("error");
+        error.GetProperty("code").GetString().Should().Be("AUTH_UNAUTHENTICATED");
+        error.GetProperty("message").GetString().Should().Be("Please check your login credentials and try again.");
+
+        response.Headers.GetValues(ApiVersionMiddlewareHeader()).Should().ContainSingle().Which.Should().Be("v1");
+    }
+
+    [Fact]
     public async Task Unmatched_api_route_stays_a_plain_404_but_carries_the_version_header()
     {
         await using var factory = new AnonymousPortalApiFactory();
@@ -151,9 +224,11 @@ public class AuthenticationChallengeIntegrationTests
 /// <summary>
 /// The <c>GET /api/v1/me</c> success smoke, authenticated through the
 /// header-driven test scheme against the InMemory-seeded registry: explicit
-/// grants win over defaults, defaults grant every authenticated user, and
-/// disabled sub-apps never appear (no Docker involved). The registry is
-/// seeded by <see cref="AuthenticatedPortalApiFactory"/> itself.
+/// grants win over defaults, defaults grant every authenticated user,
+/// disabled sub-apps never appear, stored None rows are filtered, and the
+/// synthetic seed-admin grant surfaces as <c>isPortalAdmin</c> (no Docker
+/// involved). The registry is seeded by <see cref="AuthenticatedPortalApiFactory"/>
+/// itself.
 /// </summary>
 public class MeEndpointTests : IClassFixture<AuthenticatedPortalApiFactory>
 {
@@ -182,12 +257,86 @@ public class MeEndpointTests : IClassFixture<AuthenticatedPortalApiFactory>
         var data = document.RootElement.GetProperty("data");
         data.GetProperty("sub").GetString().Should().Be("spa-user");
         data.GetProperty("preferredUsername").GetString().Should().Be("spa.user");
+        data.GetProperty("isPortalAdmin").GetBoolean().Should().BeFalse();
 
         data.GetProperty("roles").EnumerateArray()
             .Select(r => (Key: r.GetProperty("subAppKey").GetString(), Role: r.GetProperty("role").GetString()))
             .Should().Equal([("weather", "viewer")]);
 
         document.RootElement.GetProperty("meta").GetProperty("version").GetString().Should().Be("v1");
+    }
+
+    [Fact]
+    public async Task Seed_admin_matched_by_sub_is_surfaced_as_portal_admin_with_db_roles()
+    {
+        // Arrange — the synthetic global-admin grant lives only in config;
+        // /me must surface it so the SPA's PermissionGuard does not lock the
+        // bootstrap admin out. DB roles still flow normally (weather's
+        // default applies to everyone, seed admin or not).
+        var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Add(TestAuthHandler.UserSubHeader, "00000000-0000-0000-0000-000000000123");
+
+        // Act
+        var response = await client.GetAsync("/api/v1/me");
+
+        // Assert
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await response.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(body);
+        var data = document.RootElement.GetProperty("data");
+        data.GetProperty("sub").GetString().Should().Be("00000000-0000-0000-0000-000000000123");
+        data.GetProperty("isPortalAdmin").GetBoolean().Should().BeTrue();
+
+        data.GetProperty("roles").EnumerateArray()
+            .Select(r => (Key: r.GetProperty("subAppKey").GetString(), Role: r.GetProperty("role").GetString()))
+            .Should().Equal([(AuthenticatedPortalApiFactory.WeatherKey, "viewer")]);
+    }
+
+    [Fact]
+    public async Task Seed_admin_matched_by_username_is_surfaced_as_portal_admin()
+    {
+        // Arrange — the config lists this preferred_username while the sub
+        // is unlisted (and the DB has no rows for either): the username
+        // match alone must flip the flag.
+        var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Add(TestAuthHandler.UserSubHeader, "just-a-user");
+        client.DefaultRequestHeaders.Add(TestAuthHandler.UsernameHeader, "seed-username");
+
+        // Act
+        var response = await client.GetAsync("/api/v1/me");
+
+        // Assert
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await response.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(body);
+        document.RootElement.GetProperty("data")
+            .GetProperty("isPortalAdmin").GetBoolean().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Stored_none_role_is_omitted_from_me_roles()
+    {
+        // Arrange — a stored SubAppRole.None row is bad seed data: /me must
+        // not surface it as "role": "none". none-holder holds one such row
+        // on the enabled no-default app "broken"; weather's default still
+        // applies, so the only visible role is weather:viewer.
+        var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Add(TestAuthHandler.UserSubHeader, "none-holder");
+
+        // Act
+        var response = await client.GetAsync("/api/v1/me");
+
+        // Assert
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await response.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(body);
+        var data = document.RootElement.GetProperty("data");
+        data.GetProperty("isPortalAdmin").GetBoolean().Should().BeFalse();
+
+        data.GetProperty("roles").EnumerateArray()
+            .Select(r => (Key: r.GetProperty("subAppKey").GetString(), Role: r.GetProperty("role").GetString()))
+            .Should().Equal([("weather", "viewer")],
+                "the stored None row on 'broken' must be filtered out, not serialized as 'none'");
     }
 
     [Fact]
@@ -206,6 +355,7 @@ public class MeEndpointTests : IClassFixture<AuthenticatedPortalApiFactory>
         using var document = JsonDocument.Parse(body);
         var data = document.RootElement.GetProperty("data");
         data.GetProperty("sub").GetString().Should().Be("explicit-admin");
+        data.GetProperty("isPortalAdmin").GetBoolean().Should().BeFalse();
 
         data.GetProperty("roles").EnumerateArray()
             .Select(r => (Key: r.GetProperty("subAppKey").GetString(), Role: r.GetProperty("role").GetString()))

@@ -15,8 +15,11 @@ builder.Services.AddDbContext<PortalDbContext>(options =>
 
 // design.md §6 — the security core: effective-role resolution from the
 // portal DB, and its authorization handler (resolved from DI per pass, so
-// the scoped resolver flows through).
+// the scoped resolver flows through). The seed-admin matcher is stateless
+// over IConfiguration and shared by the handler and /me so the two surfaces
+// cannot drift.
 builder.Services.AddScoped<IRoleResolver, RoleResolver>();
+builder.Services.AddSingleton<SeedAdminMatcher>();
 builder.Services.AddScoped<IAuthorizationHandler, SubAppRoleHandler>();
 
 // Keycloak JWT bearer (design.md §6): the SPA sends Authorization: Bearer

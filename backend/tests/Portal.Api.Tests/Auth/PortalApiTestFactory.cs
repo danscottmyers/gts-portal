@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Portal.Core.Data;
@@ -74,6 +75,15 @@ public sealed class AuthenticatedPortalApiFactory : PortalApiTestFactory, IAsync
                 .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(
                     TestAuthHandler.SchemeName, _ => { });
         });
+
+        // The synthetic seed-admin grant is config-driven; give the test
+        // realm one admin listed by sub and one listed by username (both
+        // non-secrets, mirroring the dev default's posture).
+        builder.ConfigureAppConfiguration((_, configuration) =>
+            configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Portal:SeedAdmins"] = "seed-username;00000000-0000-0000-0000-000000000123",
+            }));
     }
 
     public async Task InitializeAsync()
@@ -115,12 +125,29 @@ public sealed class AuthenticatedPortalApiFactory : PortalApiTestFactory, IAsync
             DefaultRole = SubAppRole.Viewer,
             Enabled = false,
         };
-        db.SubApplications.AddRange(weather, reports, legacy);
+        // Enabled with no default: nobody gets in unless granted — used to
+        // prove a stored SubAppRole.None row never surfaces as "none".
+        var broken = new SubApplication
+        {
+            Id = 4,
+            Key = "broken",
+            Name = "Broken",
+            Route = "/broken",
+            DefaultRole = null,
+            Enabled = true,
+        };
+        db.SubApplications.AddRange(weather, reports, legacy, broken);
         db.UserSubAppRoles.Add(new UserSubAppRole
         {
             UserSub = "explicit-admin",
             SubApplicationId = reports.Id,
             Role = SubAppRole.Admin,
+        });
+        db.UserSubAppRoles.Add(new UserSubAppRole
+        {
+            UserSub = "none-holder",
+            SubApplicationId = broken.Id,
+            Role = SubAppRole.None,
         });
         await db.SaveChangesAsync();
     }

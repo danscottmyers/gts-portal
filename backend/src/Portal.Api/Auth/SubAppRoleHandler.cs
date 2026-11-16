@@ -5,8 +5,8 @@ using Portal.Core.Permissions;
 namespace Portal.Api.Auth;
 
 /// <summary>
-/// Enforces <see cref="ISubAppRoleRequirement"/> (design.md §6): users listed
-/// in config <c>Portal:SeedAdmins</c> are global portal admins and pass any
+/// Enforces <see cref="ISubAppRoleRequirement"/> (design.md §6): seed admins
+/// (<see cref="SeedAdminMatcher"/>) are global portal admins and pass any
 /// sub-app policy; everyone else must hold at least the requirement's minimum
 /// effective role on the sub-app, resolved from the database through
 /// <see cref="IRoleResolver"/>.
@@ -19,11 +19,9 @@ namespace Portal.Api.Auth;
 /// this handler reads claims from and stashes its cache — the standard
 /// resource-based pattern, no <c>IHttpContextAccessor</c> needed.
 /// </summary>
-public sealed class SubAppRoleHandler(IRoleResolver roleResolver, IConfiguration configuration)
+public sealed class SubAppRoleHandler(IRoleResolver roleResolver, SeedAdminMatcher seedAdminMatcher)
     : AuthorizationHandler<ISubAppRoleRequirement>
 {
-    private const string SeedAdminsConfigKey = "Portal:SeedAdmins";
-
     /// <summary>
     /// HttpContext.Items key of the per-request resolution cache. The value
     /// is a <c>Dictionary&lt;(SubAppKey, UserSub), SubAppRole?&gt;</c> — a
@@ -51,10 +49,11 @@ public sealed class SubAppRoleHandler(IRoleResolver roleResolver, IConfiguration
         // or both. Matching at policy time — instead of writing rows at
         // startup — handles both shapes (user_sub_app_roles keys by GUID
         // sub), is idempotent across restarts, and needs no write path. The
-        // grant is synthetic and never persisted.
-        var seedAdmins = ParseSeedAdmins();
-        if ((userSub is { } sub && seedAdmins.Contains(sub))
-            || (preferredUsername is { } username && seedAdmins.Contains(username)))
+        // grant is synthetic and never persisted. Seed admins intentionally
+        // retain access to disabled sub-apps too: they administer the
+        // portal, and the resolver's fail-closed invariant applies to
+        // regular users only.
+        if (seedAdminMatcher.IsSeedAdmin(userSub, preferredUsername))
         {
             context.Succeed(requirement);
             return;
@@ -80,16 +79,6 @@ public sealed class SubAppRoleHandler(IRoleResolver roleResolver, IConfiguration
             context.Succeed(requirement);
         }
     }
-
-    /// <summary>
-    /// Parses <c>Portal:SeedAdmins</c> (semicolon-separated). Empty or
-    /// missing config means no seed admins. Matching is exact and case
-    /// sensitive per the config contract.
-    /// </summary>
-    private IReadOnlySet<string> ParseSeedAdmins() =>
-        (configuration[SeedAdminsConfigKey] ?? string.Empty)
-            .Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .ToHashSet(StringComparer.Ordinal);
 
     private static Dictionary<(string SubAppKey, string UserSub), SubAppRole?> EffectiveRolesCache(HttpContext http)
     {

@@ -440,33 +440,6 @@ public class GlobalErrorMiddlewareTests
         return match.Value;
     }
 
-    /// <summary>
-    /// One-property response feature stub marking the response as started —
-    /// the only member the middleware reads on this path.
-    /// </summary>
-    private sealed class StartedResponseFeature : IHttpResponseFeature
-    {
-        public bool HasStarted => true;
-
-        public Stream Body
-        {
-            get => throw new NotSupportedException("Nothing may write after HasStarted.");
-            set => throw new NotSupportedException();
-        }
-
-        public IHeaderDictionary Headers { get; set; } = new HeaderDictionary();
-
-        public int StatusCode { get; set; }
-
-        public string? ReasonPhrase { get; set; }
-
-        public void OnStarting(Func<object, Task> callback, object state) =>
-            throw new NotSupportedException("OnStarting is unavailable once the response has started.");
-
-        public void OnCompleted(Func<object, Task> callback, object state) =>
-            throw new NotSupportedException();
-    }
-
     private static (HttpContext Context, MemoryStream Body) Capture()
     {
         var body = new MemoryStream();
@@ -502,4 +475,33 @@ public class GlobalErrorMiddlewareTests
             CapturedException = exception;
         }
     }
+}
+
+/// <summary>
+/// One-property response feature stub marking the response as started —
+/// the only member the middleware and the auth-envelope events read on this
+/// path. Shared with the auth-envelope events tests (which pin the
+/// HasStarted guard); lives at namespace scope so both test classes use it.
+/// </summary>
+internal sealed class StartedResponseFeature : IHttpResponseFeature
+{
+    public bool HasStarted => true;
+
+    public Stream Body
+    {
+        get => throw new NotSupportedException("Nothing may write after HasStarted.");
+        set => throw new NotSupportedException();
+    }
+
+    public IHeaderDictionary Headers { get; set; } = new HeaderDictionary();
+
+    public int StatusCode { get; set; }
+
+    public string? ReasonPhrase { get; set; }
+
+    public void OnStarting(Func<object, Task> callback, object state) =>
+        throw new NotSupportedException("OnStarting is unavailable once the response has started.");
+
+    public void OnCompleted(Func<object, Task> callback, object state) =>
+        throw new NotSupportedException();
 }

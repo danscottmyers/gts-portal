@@ -203,7 +203,7 @@ public class SubAppRoleHandlerTests
                 [SeedAdminsConfigKey] = seedAdmins,
             })
             .Build();
-        return (new SubAppRoleHandler(resolver, configuration), resolver);
+        return (new SubAppRoleHandler(resolver, new SeedAdminMatcher(configuration)), resolver);
     }
 
     private static ClaimsPrincipal User(string? sub, string? preferredUsername = null)

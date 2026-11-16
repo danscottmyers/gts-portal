@@ -118,7 +118,19 @@ from any other source stays an unexpected exception and becomes the safe 500.
   roles table keys by GUID `sub`; matching at policy time handles both
   shapes, is idempotent across restarts, and needs no write path or seeding
   machinery. If persistence is ever required, Task 7's role-admin endpoints
-  are the natural place to revisit it.
+  are the natural place to revisit it. The matching logic lives in one
+  shared `SeedAdminMatcher` used by both the handler and `/me` so the two
+  surfaces cannot drift.
+  - **Seed admins intentionally retain access to disabled sub-apps.** They
+    administer the portal itself, so the synthetic grant bypasses the
+    disabled check; the resolver's fail-closed invariant (missing or
+    disabled sub-apps never grant access) applies to regular users only.
+  - **Production guidance:** `Portal:SeedAdmins` entries should prefer `sub`
+    GUIDs over usernames. A Keycloak `sub` is stable for the account's
+    lifetime, while `preferred_username` values can be recycled to a
+    different person — a username-based grant would then silently transfer
+    portal-admin to whoever next holds the name. The username option exists
+    for local dev convenience where subs are unknown ahead of first login.
 - **Requirement/attribute pair share one handler.** `SubAppRoleRequirement`
   is the imperative requirement and `RequireSubAppRoleAttribute` its
   declarative twin; both implement `ISubAppRoleRequirement`, so the single
@@ -146,18 +158,35 @@ from any other source stays an unexpected exception and becomes the safe 500.
   details would leak token-validation internals — and answers with the
   envelope as the whole body; the messages are the error standard's safe
   customer texts (401: "Please check your login credentials and try again.",
-  403: "You don't have permission to access this.").
+  403: "You don't have permission to access this."). Both writers carry a
+  `HasStarted` carve-out: once headers are on the wire, no envelope can be
+  written, so the challenge is left unhandled (framework default proceeds)
+  and the forbidden write is skipped rather than throwing on a status
+  already sent. Suppression is pinned end to end by a WebApplicationFactory
+  test sending a garbage bearer token and asserting no `WWW-Authenticate`
+  header reaches the wire.
+- **`AUTH_UNAUTHENTICATED` is a §9 gap-fill.** Design §9's error-code list
+  names only `AUTH_PERMISSION_DENIED` (403); the 401 wire code did not exist
+  there. Task 6 introduces `AUTH_UNAUTHENTICATED` (401 — no token presented,
+  or the token failed validation) with the exact customer message "Please
+  check your login credentials and try again." Design §9 should pick this
+  up the next time the doc is revised.
 - **`API-Version: v1` is stamped globally for `/api/` paths** by
   `ApiVersionMiddleware` (after routing, before anything writes the
   response): challenge, error-envelope and plain-404 responses all carry it;
   non-API paths never do. The Task 5 decision that unmatched routes keep a
   plain 404 body is unchanged — only the header is added.
-- **`GET /api/v1/me`** returns `{ sub, preferredUsername, roles:
-  [{ subAppKey, role }] }`, roles ordered by sub-app key, wire role names
-  lowercase (`viewer|contributor|admin`) matching design.md §6. The query
-  behind it is the new `IRoleResolver.GetEffectiveRolesAsync` (enabled
-  sub-apps the user has ANY effective role on, default-role access
-  included) with its own Portal.Core.Tests coverage.
+- **`GET /api/v1/me`** returns `{ sub, preferredUsername, isPortalAdmin,
+  roles: [{ subAppKey, role }] }`, roles ordered by sub-app key, wire role
+  names lowercase (`viewer|contributor|admin`) matching design.md §6.
+  `isPortalAdmin` (added in review) surfaces the synthetic seed-admin grant:
+  it exists only at policy time, so without it the SPA's PermissionGuard
+  would lock a bootstrap admin out of the Task 13 admin screen. Stored
+  `SubAppRole.None` rows (bad seed data) are filtered out — never serialized
+  as `"role": "none"`. The query behind it is the new
+  `IRoleResolver.GetEffectiveRolesAsync` (enabled sub-apps the user has ANY
+  effective role on, default-role access included) with its own
+  Portal.Core.Tests coverage.
 - **Integration-test strategy (no Docker).** The authenticated success smoke
   swaps the DbContext to the InMemory provider and installs a header-driven
   test scheme as the default, so `/me` executes end to end; the anonymous
