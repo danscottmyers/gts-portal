@@ -14,4 +14,10 @@
     <ProjectReference Include="..\Portal.Modules.Weather\Portal.Modules.Weather.csproj" />
   </ItemGroup>
 
+  <!-- Lets Portal.Api.Tests pin internal envelope helpers (e.g. the timestamp
+       format) directly, mirroring Portal.Core's InternalsVisibleTo. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Portal.Api.Tests" />
+  </ItemGroup>
+
 </Project>
