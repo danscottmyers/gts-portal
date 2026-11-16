@@ -31,7 +31,9 @@ namespace Portal.Api.Endpoints;
 /// <c>sub_applications</c> table is the source of truth; the static
 /// <c>SubAppRegistry</c> is only its initial content, applied by the
 /// startup seeder. Every mutation writes an <c>audit_log</c> row capturing
-/// the ACTING admin (<c>actor_sub</c>), never the target user.</para>
+/// the ACTING admin (<c>actor_sub</c>), never the target user. PUT reads
+/// its body explicitly so a malformed or mistyped payload answers the
+/// <c>VALIDATION_ERROR</c> envelope instead of escaping as a 500.</para>
 ///
 /// Wire error codes (design.md §9 + the safe customer texts):
 /// <list type="bullet">
@@ -124,35 +126,65 @@ public static class SubAppsEndpoints
             return NotFound(key);
         }
 
-        var assignments = await db.UserSubAppRoles
+        var rows = await db.UserSubAppRoles
             .AsNoTracking()
             .Where(r => r.SubApplicationId == subApp.Id && r.Role != SubAppRole.None)
-            // Role descending (Admin first), then user-sub ascending — the
-            // deterministic order the Role Admin screen renders in.
-            .OrderByDescending(r => r.Role)
-            .ThenBy(r => r.UserSub)
-            .Select(r => new SubAppRoleAssignment(r.UserSub, RoleWireNames.ToWireName(r.Role)))
+            .Select(r => new { r.UserSub, r.Role })
             .ToListAsync(cancellationToken);
+
+        // Role descending (Admin first), then user-sub ascending by ORDINAL —
+        // the deterministic order the Role Admin screen renders in. Sorted in
+        // memory: a database ORDER BY would defer to the server's collation,
+        // while the repo's other orderings pin Ordinal (a sub-app's grant
+        // list is at most a few hundred rows).
+        var assignments = rows
+            .OrderByDescending(r => r.Role)
+            .ThenBy(r => r.UserSub, StringComparer.Ordinal)
+            .Select(r => new SubAppRoleAssignment(r.UserSub, RoleWireNames.ToWireName(r.Role)))
+            .ToList();
 
         return Results.Extensions.OkEnvelope(assignments);
     }
 
     private static async Task<IResult> GrantRoleAsync(
         string key,
-        GrantRoleRequest request,
+        HttpRequest httpRequest,
         ClaimsPrincipal user,
         PortalDbContext db,
         IClock clock,
         CancellationToken cancellationToken)
     {
+        // The body is read EXPLICITLY instead of letting the framework's
+        // parameter binder throw past the endpoint: malformed JSON, a
+        // mistyped field or a literal null body would otherwise escape as a
+        // 500. The failure contract is the VALIDATION_ERROR envelope.
+        var request = await ReadGrantRoleRequestAsync(httpRequest, cancellationToken);
+        if (request is null)
+        {
+            return Results.Extensions.FailEnvelope(
+                StatusCodes.Status400BadRequest,
+                SubAppErrorCodes.ValidationError,
+                SubAppErrorMessages.ValidationError,
+                new[] { new ValidationErrorDetail("body", "invalid JSON or wrong shape") });
+        }
+
         // Validation first (mirrors the weather endpoints): the request's
         // shape is checked before any database call, every offending field
-        // reported at once.
+        // reported at once. The userSub length cap matches the
+        // user_sub_app_roles.user_sub column (64) — a longer value would be
+        // a guaranteed 500 at SaveChanges on Postgres. The {key} route
+        // segment needs no such check: a wrong key resolves to the 404
+        // envelope before any write.
         var role = ParseRole(request.Role);
         var errors = new List<ValidationErrorDetail>();
         if (string.IsNullOrWhiteSpace(request.UserSub))
         {
             errors.Add(new ValidationErrorDetail("userSub", "required"));
+        }
+        else if (request.UserSub.Length > UserSubMaxLength)
+        {
+            errors.Add(new ValidationErrorDetail(
+                "userSub", $"must be at most {UserSubMaxLength} characters"));
         }
 
         if (role is null)
@@ -267,6 +299,49 @@ public static class SubAppsEndpoints
         db.SubApplications.AsNoTracking()
             .SingleOrDefaultAsync(app => app.Key == key, cancellationToken);
 
+    /// <summary>
+    /// Reads and deserializes the PUT body. Returns null — mapped to the
+    /// 400 <c>body</c> detail by the caller — when the payload is not
+    /// syntactically valid JSON, carries a mistyped field
+    /// (<c>{"userSub": 5}</c>), is a literal <c>null</c>, or is empty.
+    /// Cancellation is deliberately NOT caught: a client disconnect still
+    /// propagates to <see cref="GlobalErrorMiddleware"/>'s carve-out. The
+    /// only current body-bound endpoint is this PUT, so the reader lives
+    /// here rather than in shared infrastructure.
+    /// </summary>
+    private static async Task<GrantRoleRequest?> ReadGrantRoleRequestAsync(
+        HttpRequest httpRequest, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await JsonSerializer.DeserializeAsync<GrantRoleRequest>(
+                httpRequest.Body, RequestJsonOptions, cancellationToken);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The request-reading twin of the envelope's serialization contract:
+    /// camelCase property names, matched case-insensitively — the same shape
+    /// the framework's minimal-API binder accepted before the body was read
+    /// explicitly here.
+    /// </summary>
+    private static readonly JsonSerializerOptions RequestJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    /// <summary>
+    /// The <c>user_sub</c> column cap (<see cref="PortalDbContext"/>,
+    /// <c>user_sub_app_roles</c>). Enforced on the PUT body because a longer
+    /// value is a guaranteed 500 at SaveChanges on Postgres.
+    /// </summary>
+    private const int UserSubMaxLength = 64;
+
     private static IResult NotFound(string key) => Results.Extensions.FailEnvelope(
         StatusCodes.Status404NotFound,
         SubAppErrorCodes.SubAppNotFound,
@@ -285,11 +360,18 @@ public static class SubAppsEndpoints
         _ => null,
     };
 
-    /// <summary>The audit row's detail payload: the granted/revoked wire
-    /// role as a JSON string, the shape design.md §6's "detail" column
-    /// carries.</summary>
+    /// <summary>
+    /// The audit row's detail payload: the granted/revoked wire role as a
+    /// JSON string. A stored <see cref="SubAppRole.None"/> row has no name in
+    /// the wire vocabulary ("none" is not a grantable role), so its detail
+    /// records <c>role: null</c> — the shape stays constant (exactly one
+    /// role key) while never fabricating a wire role that does not exist.
+    /// </summary>
     private static string AuditDetail(SubAppRole role) =>
-        JsonSerializer.Serialize(new { role = RoleWireNames.ToWireName(role) });
+        JsonSerializer.Serialize(new
+        {
+            role = role == SubAppRole.None ? null : (string?)RoleWireNames.ToWireName(role),
+        });
 }
 
 /// <summary>Response body of <c>GET /api/v1/subapps</c> (serialized camelCase).</summary>

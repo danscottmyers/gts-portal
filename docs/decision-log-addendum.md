@@ -302,6 +302,30 @@ from any other source stays an unexpected exception and becomes the safe 500.
   Postgres when one happens to be listening on 5432. A fresh
   `RegistrySeedHostedServiceTests` case pins end-to-end seeding with no
   fixture help at all.
+- **The plan's PUT `delete-by-null` was dropped in favor of the explicit
+  DELETE route (review addition).** The plan sketched
+  `PUT .../roles { userSub, role }` where "delete-by-null removes".
+  Task 7 implements `DELETE /api/v1/subapps/{key}/roles/{userSub}` instead:
+  a null or absent `role` in PUT is a 400 `VALIDATION_ERROR`, and the ONLY
+  revocation path is DELETE. Task 13's Role Admin screen must wire DELETE —
+  never PUT-null.
+- **Last-admin lockout is ACCEPTED for iteration 1 (review addition).** A
+  sole DB sub-app admin may revoke or downgrade themselves; there is no
+  self-targeting guard. Recovery is the config seed admins, whose grant is
+  synthetic and evaluated at policy time, so no database state can lock
+  them out. A guard would need a "is this the last admin" check inside the
+  same transaction (racy without serializable isolation) for a scenario the
+  seed-admin path already recovers from; revisit if the Role Admin UX wants
+  a confirmation step.
+- **The plan's Docker-gated Testcontainers suite is replaced, this
+  iteration, by the InMemory WAF strategy (review addition).** The plan ran
+  the endpoint suite against Testcontainers Postgres gated on
+  `RequiresDocker!=true`; Docker is unavailable in the current loop, so the
+  suite runs on EF InMemory over the real pipeline (the Task 6 pattern).
+  Real-Postgres confirmation — notably the unique-index race on concurrent
+  PUT upserts (InMemory does not enforce the unique index) and Npgsql's
+  `timestamptz` handling of `audit_log.occurred_at` — is deferred to the
+  Docker pass (Task 14 window).
 
 ## 2026-11-16 — Weather today-window logic and NWS client (Task 8)
 

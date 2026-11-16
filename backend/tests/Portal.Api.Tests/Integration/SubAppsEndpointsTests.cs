@@ -571,6 +571,222 @@ public class SubAppRolesEndpointTests
         });
     }
 
+    // -- request body (read explicitly, never a 500) -------------------------
+
+    [Fact]
+    public async Task Malformed_json_body_gets_the_400_envelope()
+    {
+        // Arrange — the seed admin passes the policy so the body parse is
+        // actually reached.
+        using var factory = await SubAppsEndpointTests.NewFactoryAsync();
+        var client = SubAppsEndpointTests.Client(factory, sub: SubAppsEndpointTests.AdminSub);
+
+        // Act — syntactically broken JSON, an empty body, and a literal null
+        // are all "not the expected shape".
+        var notJson = await PutAsync(client, "/api/v1/subapps/weather/roles", "{ not json");
+        var empty = await PutAsync(client, "/api/v1/subapps/weather/roles", "");
+        var literalNull = await PutAsync(client, "/api/v1/subapps/weather/roles", "null");
+
+        // Assert — every one answers the VALIDATION_ERROR envelope with the
+        // body detail, and nothing is written.
+        foreach (var response in new[] { notJson, empty, literalNull })
+        {
+            response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+            var raw = await response.Content.ReadAsStringAsync();
+            using var document = JsonDocument.Parse(raw);
+            var error = document.RootElement.GetProperty("error");
+            error.GetProperty("code").GetString().Should().Be("VALIDATION_ERROR");
+            error.GetProperty("details").EnumerateArray()
+                .Should().Contain(entry =>
+                    entry.GetProperty("field").GetString() == "body" &&
+                    entry.GetProperty("reason").GetString() == "invalid JSON or wrong shape");
+        }
+
+        await WithDbAsync(factory, db => db.AuditLogEntries.Should().BeEmpty(
+            "a body the server could not read must not write anything"));
+    }
+
+    [Fact]
+    public async Task Type_mismatched_body_gets_the_400_envelope()
+    {
+        // Arrange — syntactically valid JSON whose field has the wrong type
+        // must land on the same body-detail 400, not a 500.
+        using var factory = await SubAppsEndpointTests.NewFactoryAsync();
+        var client = SubAppsEndpointTests.Client(factory, sub: SubAppsEndpointTests.AdminSub);
+
+        var response = await PutAsync(client, "/api/v1/subapps/weather/roles",
+            """{ "userSub": 5, "role": "viewer" }""");
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var raw = await response.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(raw);
+        document.RootElement.GetProperty("error").GetProperty("details").EnumerateArray()
+            .Should().Contain(entry => entry.GetProperty("field").GetString() == "body");
+
+        await WithDbAsync(factory, db => db.AuditLogEntries.Should().BeEmpty());
+    }
+
+    [Fact]
+    public async Task Empty_json_object_reports_the_field_errors_as_before()
+    {
+        // Arrange — {} deserializes FINE (both members absent), so it must
+        // take the field-validation path (userSub/role details), NOT the
+        // body-shape path. This pins the boundary between the two 400s.
+        using var factory = await SubAppsEndpointTests.NewFactoryAsync();
+        var client = SubAppsEndpointTests.Client(factory, sub: SubAppsEndpointTests.AdminSub);
+
+        var response = await PutAsync(client, "/api/v1/subapps/weather/roles", "{}");
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var raw = await response.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(raw);
+        var details = document.RootElement.GetProperty("error").GetProperty("details");
+        details.EnumerateArray()
+            .Select(entry => entry.GetProperty("field").GetString())
+            .Should().BeEquivalentTo(["userSub", "role"],
+                "both missing fields are reported, and none of them is 'body'");
+
+        await WithDbAsync(factory, db => db.AuditLogEntries.Should().BeEmpty());
+    }
+
+    [Fact]
+    public async Task User_sub_over_the_column_cap_gets_the_400_envelope()
+    {
+        // Arrange — user_sub is capped at 64 characters in the database; a
+        // longer value would be a guaranteed 500 at SaveChanges.
+        using var factory = await SubAppsEndpointTests.NewFactoryAsync();
+        var client = SubAppsEndpointTests.Client(factory, sub: SubAppsEndpointTests.AdminSub);
+        var longSub = new string('u', 65);
+
+        var response = await PutAsync(client, "/api/v1/subapps/weather/roles",
+            $$"""{ "userSub": "{{longSub}}", "role": "viewer" }""");
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        var raw = await response.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(raw);
+        document.RootElement.GetProperty("error").GetProperty("details").EnumerateArray()
+            .Should().Contain(entry =>
+                entry.GetProperty("field").GetString() == "userSub" &&
+                entry.GetProperty("reason").GetString() == "must be at most 64 characters");
+
+        await WithDbAsync(factory, db =>
+        {
+            db.UserSubAppRoles.Should().NotContain(r => r.UserSub == longSub);
+            db.AuditLogEntries.Should().BeEmpty();
+        });
+    }
+
+    // -- the effective (non-seed) admin path end to end ----------------------
+
+    [Fact]
+    public async Task Effective_sub_app_admin_grants_and_revokes_on_their_own_sub_app()
+    {
+        // Arrange — explicit-admin is NOT a seed admin; they hold an Admin
+        // row on reports (factory-seeded), so the policy's effective-admin
+        // branch must let them manage REPORTS end to end.
+        using var factory = await SubAppsEndpointTests.NewFactoryAsync();
+        var client = SubAppsEndpointTests.Client(factory, sub: "explicit-admin");
+
+        var grant = await PutAsync(client, "/api/v1/subapps/reports/roles",
+            """{ "userSub": "report-viewer", "role": "viewer" }""");
+
+        grant.StatusCode.Should().Be(HttpStatusCode.OK);
+        using var grantBody = await SubAppsEndpointTests.ParseAsync(grant);
+        grantBody.RootElement.GetProperty("data")
+            .GetProperty("role").GetString().Should().Be("viewer");
+
+        await WithDbAsync(factory, async db =>
+        {
+            var reports = await db.SubApplications.SingleAsync(a => a.Key == "reports");
+            (await db.UserSubAppRoles.CountAsync(
+                    r => r.UserSub == "report-viewer" && r.SubApplicationId == reports.Id))
+                .Should().Be(1);
+
+            var audit = await db.AuditLogEntries.SingleAsync();
+            audit.ActorSub.Should().Be("explicit-admin",
+                "the audit row captures the ACTING admin, not the target user");
+            audit.Action.Should().Be("role.granted");
+            audit.Target.Should().Be("reports:report-viewer");
+        });
+
+        var revoke = await client.DeleteAsync("/api/v1/subapps/reports/roles/report-viewer");
+
+        revoke.StatusCode.Should().Be(HttpStatusCode.OK);
+        await WithDbAsync(factory, db =>
+        {
+            db.AuditLogEntries.Count(a => a.Action == "role.revoked").Should().Be(1);
+            db.AuditLogEntries.Count(a => a.ActorSub == "explicit-admin").Should().Be(2,
+                "grant and revoke were both performed by the effective admin");
+        });
+    }
+
+    [Fact]
+    public async Task Effective_sub_app_admin_cannot_manage_a_different_sub_app()
+    {
+        // Arrange — explicit-admin administers REPORTS only: the policy is
+        // per sub-app, so managing weather must fail even though they are
+        // an admin SOMEWHERE.
+        using var factory = await SubAppsEndpointTests.NewFactoryAsync();
+        var client = SubAppsEndpointTests.Client(factory, sub: "explicit-admin");
+
+        var response = await PutAsync(client, "/api/v1/subapps/weather/roles",
+            """{ "userSub": "someone", "role": "admin" }""");
+
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        await WithDbAsync(factory, db =>
+        {
+            db.UserSubAppRoles.Should().NotContain(r => r.UserSub == "someone");
+            db.AuditLogEntries.Should().BeEmpty();
+        });
+    }
+
+    [Fact]
+    public async Task Seed_admin_can_mutate_a_disabled_sub_app()
+    {
+        // Arrange — legacy is DISABLED and the seed-admin grant intentionally
+        // bypasses the disabled check (Task 6 decision log): they administer
+        // the portal, so the endpoint operates on the existing registry row.
+        using var factory = await SubAppsEndpointTests.NewFactoryAsync();
+        var client = SubAppsEndpointTests.Client(factory, sub: SubAppsEndpointTests.AdminSub);
+
+        var response = await PutAsync(client, "/api/v1/subapps/legacy/roles",
+            """{ "userSub": "legacy-ops", "role": "admin" }""");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        await WithDbAsync(factory, async db =>
+        {
+            var legacy = await db.SubApplications.SingleAsync(a => a.Key == "legacy");
+            legacy.Enabled.Should().BeFalse();
+            (await db.UserSubAppRoles.SingleAsync(
+                    r => r.UserSub == "legacy-ops" && r.SubApplicationId == legacy.Id))
+                .Role.Should().Be(SubAppRole.Admin);
+            db.AuditLogEntries.Should().Contain(a =>
+                a.Action == "role.granted" && a.Target == "legacy:legacy-ops");
+        });
+    }
+
+    [Fact]
+    public async Task Revoking_a_stored_none_row_records_a_null_role_in_the_audit_detail()
+    {
+        // Arrange — none-holder holds a stored SubAppRole.None row on broken:
+        // bad seed data with no wire-vocabulary name, so the revocation's
+        // audit detail must record role: null rather than a fabricated
+        // "none".
+        using var factory = await SubAppsEndpointTests.NewFactoryAsync();
+        var client = SubAppsEndpointTests.Client(factory, sub: SubAppsEndpointTests.AdminSub);
+
+        var response = await client.DeleteAsync("/api/v1/subapps/broken/roles/none-holder");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        await WithDbAsync(factory, async db =>
+        {
+            var audit = await db.AuditLogEntries.SingleAsync();
+            audit.Action.Should().Be("role.revoked");
+            audit.Target.Should().Be("broken:none-holder");
+            audit.Detail.Should().Be("""{"role":null}""");
+        });
+    }
+
     // -- helpers -----------------------------------------------------------
 
     private static async Task<HttpResponseMessage> PutAsync(
@@ -667,5 +883,52 @@ public class RegistrySeedHostedServiceTests
         public Task InitializeAsync() => Task.CompletedTask;
 
         Task IAsyncLifetime.DisposeAsync() => Task.CompletedTask;
+    }
+}
+
+/// <summary>
+/// The seeder-failure tolerance contract: a host booting against an
+/// UNREACHABLE database logs the seed failure and CONTINUES to start —
+/// <c>dotnet run</c> without Postgres must still answer the 401 challenge
+/// (the smoke contract), never fail the boot.
+/// </summary>
+public class SeederFailureToleranceTests
+{
+    [Fact]
+    public async Task A_host_whose_database_is_unreachable_still_boots_and_answers_the_challenge()
+    {
+        // Arrange — Program's hosted seeder attempts the seed at host start
+        // and fails (connection refused on the overridden endpoint); the
+        // boot must survive it. The challenge path never touches the
+        // DbContext, so a clean 401 envelope proves the host came all the
+        // way up.
+        await using var factory = new UnreachableDatabaseFactory();
+        var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/api/v1/subapps");
+
+        response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        response.Headers.GetValues("API-Version").Should().ContainSingle().Which.Should().Be("v1");
+        await SubAppsEndpointTests.AssertErrorAsync(response, "AUTH_UNAUTHENTICATED",
+            "Please check your login credentials and try again.");
+    }
+
+    /// <summary>Keeps Program's Npgsql registration AND its hosted seeder
+    /// (no InMemory swap, no service removal), pointing the connection at a
+    /// port nothing listens on so the seed attempt fails immediately
+    /// (connection refused, not a connect timeout).</summary>
+    private sealed class UnreachableDatabaseFactory : PortalApiTestFactory
+    {
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            base.ConfigureWebHost(builder);
+
+            builder.ConfigureAppConfiguration((_, configuration) =>
+                configuration.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["ConnectionStrings:Portal"] =
+                        "Host=localhost;Port=1;Database=gts_portal;Username=portal;Password=unreachable",
+                }));
+        }
     }
 }
