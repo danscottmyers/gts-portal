@@ -5,6 +5,18 @@ using Portal.Modules.Weather.Tests;
 namespace Portal.Api.Tests.Integration;
 
 /// <summary>
+/// Shared response factory for the stub handlers — neutral ground so neither
+/// stub owns a helper the other needs.
+/// </summary>
+internal static class StubResponse
+{
+    public static HttpResponseMessage Ok(string json) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(json, Encoding.UTF8, "application/json"),
+    };
+}
+
+/// <summary>
 /// Primary-handler stub for the NWS named client: answers from the recorded
 /// fixture JSONs by URL shape (the same payloads the module's mapping tests
 /// pin against), and can be re-scripted mid-test to simulate an upstream
@@ -24,6 +36,10 @@ public sealed class NwsStubHandler : HttpMessageHandler
     public void RespondWith(Func<HttpRequestMessage, HttpResponseMessage> responder) =>
         _respond = responder;
 
+    /// <summary>Restores the fixture responder — the recovery half of an
+    /// outage scenario.</summary>
+    public void UseFixtures() => _respond = RespondWithFixtures;
+
     protected override Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -42,13 +58,8 @@ public sealed class NwsStubHandler : HttpMessageHandler
                 : path.Contains("/forecast/hourly")
                     ? NwsFixtures.Load("nws-hourly.json")
                     : NwsFixtures.Load("nws-forecast12h.json");
-        return Ok(json);
+        return StubResponse.Ok(json);
     }
-
-    internal static HttpResponseMessage Ok(string json) => new(HttpStatusCode.OK)
-    {
-        Content = new StringContent(json, Encoding.UTF8, "application/json"),
-    };
 }
 
 /// <summary>
@@ -58,7 +69,7 @@ public sealed class NwsStubHandler : HttpMessageHandler
 public sealed class GeocoderStubHandler : HttpMessageHandler
 {
     private Func<HttpRequestMessage, HttpResponseMessage> _respond =
-        _ => NwsStubHandler.Ok(NwsFixtures.Load("census-geocoder.json"));
+        _ => StubResponse.Ok(NwsFixtures.Load("census-geocoder.json"));
 
     public int Calls { get; private set; }
 

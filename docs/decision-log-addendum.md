@@ -282,16 +282,45 @@ client and report mapping; each one constrains Task 9's endpoint work.
   one). The 24h ceiling bounds both staleness (a "today" report older than a
   day no longer describes today) and cache growth. Last-good entries are
   never written back into the fresh cache, so recovery is immediate: the
-  first request after the upstream recovers rebuilds.
-- **Cache writes sit OUTSIDE the upstream-failure classifier.** The service
-  catches any non-cancellation exception from the upstream fetch/build region
-  as an upstream failure (network, status, breaker-open, malformed payload —
-  the stale/502 path), but the `IMemoryCache.Set` calls are placed after that
-  try. This was not hypothetical: a zero relative-expiration value throws
-  `ArgumentOutOfRangeException` in .NET 8, and the first draft (writes inside
-  the try) classified that local bug as "NWS unavailable" and answered 502.
-  A cache failure is our bug and must surface as a 500, not masquerade as an
-  upstream outage.
+  first request after the upstream recovers rebuilds. The 24 h horizon is
+  enforced by the service itself — an age check against the `IClock` at
+  serve time (review addition), not only by the entry's TTL — because the
+  cache's expiry clock is the real one and cannot be wound forward in tests;
+  in production the two horizons coincide.
+- **Cache stampede accepted.** There is no per-key lock, so concurrent
+  first-calls for the same location each go upstream (NWS returns
+  identical payloads; the cache is last-writer-wins with the same content).
+  Rationale: traffic is role-gated internal portal use, the duplicate calls
+  are bounded by the fresh 10-minute window, and NWS's own breaker counts
+  concurrent failures — a lock that serializes first-calls would add failure
+  modes (lock contention, queue timeouts) for a problem this traffic is
+  unlikely to produce. Revisit with a per-key semaphore if telemetry ever
+  shows concurrent first-calls for one location mattering.
+- **`IMemoryCache` runs without a size limit.** Entries are small (a point
+  doc, an assembled report — a few KiB) and realistic usage is a handful of
+  locations per user, so unbounded growth is not a credible risk at portal
+  scale. The natural future fix if the location cardinality ever grows is
+  `SizeLimit` with a per-entry `Size` on the existing entries — a parameter
+  change, not a redesign.
+- **Cache writes and report assembly sit OUTSIDE the upstream-failure
+  classifier.** The service catches any non-cancellation exception from the
+  upstream FETCH region (HTTP calls and payload parsing) as an upstream
+  failure — network, status, breaker-open, malformed bodies — but nothing
+  that is our own code is inside that try. This was not hypothetical: a zero
+  relative-expiration value throws `ArgumentOutOfRangeException` in .NET 8,
+  and the first draft (cache writes inside the try) classified that local
+  bug as "NWS unavailable" and answered 502. A review pass moved the second
+  piece of our code out too: `BuildTodayReport` is report ASSEMBLY, not
+  upstream interaction, so a module bug must surface as a 500
+  INTERNAL_ERROR, not a fake "NWS unavailable" 502 that stale-serves on top.
+  Parsing stays classified on purpose — a feed that parses badly violates
+  the UPSTREAM's contract (InvalidOperationException/JsonException from the
+  client's parse methods, thrown inside the fetch calls). The assembly half
+  is not pinnable by test without contrived fixtures: the Task 8 mapping is
+  defensive over well-parsed models (empty feeds, null labels and null PoP
+  all degrade gracefully), so no realistic parsed payload makes assembly
+  throw — the boundary is enforced structurally (try contains only the
+  client calls) and by review.
 - **Cancellation contract, implemented:** the service's exception filter
   treats an `OperationCanceledException` as a client disconnect — and lets it
   propagate to `GlobalErrorMiddleware`'s carve-out — when it is bound to the
@@ -319,13 +348,16 @@ client and report mapping; each one constrains Task 9's endpoint work.
   and `Weather:GeocoderTimeoutSeconds` (default 5). One retry, NO circuit
   breaker — a search is an interactive fallback, and the breaker's fast-fail
   would add a failure mode nothing consumes.
-- **The E2E 403 uses the production envelope writer.** The test scheme has
-  no forbidden events, so a policy failure would otherwise surface as the
-  framework's bare 403 and the envelope assertion would be untestable.
-  `WeatherPortalApiFactory` post-configures
-  `AuthenticationOptions.DefaultForbidScheme` to the JwtBearer scheme, so the
-  real `OnForbidden` writer produces the 403 while authentication still runs
-  under the header-driven test scheme.
+- **The E2E 401/403 use the production envelope writers.** The test scheme
+  has no events, so a challenge or policy failure would otherwise surface as
+  the framework's bare 401/403 and the envelope assertions would be
+  untestable. `WeatherPortalApiFactory` post-configures
+  `AuthenticationOptions.DefaultChallengeScheme` and `DefaultForbidScheme` to
+  the JwtBearer scheme, so the real `OnChallenge`/`OnForbidden` writers
+  produce both envelopes while authentication still runs under the
+  header-driven test scheme. The redirect is what lets the suite pin the
+  GROUP-level role policy end to end: both weather routes answer anonymous
+  callers with the 401 envelope and non-privileged callers with the 403.
 - **The endpoint suite replays the module's fixtures in place.** Rather than
   duplicating the four recorded NWS JSONs, `Portal.Api.Tests` references
   `Portal.Modules.Weather.Tests` and reads its embedded resources through the

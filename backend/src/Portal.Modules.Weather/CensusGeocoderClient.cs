@@ -110,7 +110,7 @@ public sealed class CensusGeocoderClient
     /// a fixed shape, so the query is built here rather than left to callers.</summary>
     private Uri BuildUri(string address) => new(
         new Uri(_options.GeocoderBaseUrl),
-        $"geocoder/locations/onelineaddress" +
+        "geocoder/locations/onelineaddress" +
         $"?address={Uri.EscapeDataString(address)}" +
         $"&benchmark={Benchmark}&format=json");
 

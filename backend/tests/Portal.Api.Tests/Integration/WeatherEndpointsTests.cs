@@ -251,6 +251,72 @@ public class WeatherTodayEndpointTests
     }
 
     [Fact]
+    public async Task A_recovered_upstream_replaces_the_stale_report_with_fresh_data()
+    {
+        // Arrange — success, outage, recovery: the call AFTER the upstream
+        // recovers must go back upstream and produce fresh data, not keep
+        // serving the last-good report.
+        using var factory = await NewFactoryAsync(reportCacheSeconds: 0);
+        var client = AuthenticatedClient(factory);
+
+        var first = await client.GetAsync("/api/v1/weather/today?lat=36.3525&lon=-94.2188");
+        (await ExtractObservedAt(first)).Should().Be("2026-11-16T19:45:00.000Z");
+
+        factory.Clock.Set("2026-11-16T19:47:00Z");
+        factory.Nws.RespondWith(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+
+        var stale = await client.GetAsync("/api/v1/weather/today?lat=36.3525&lon=-94.2188");
+        stale.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await ExtractObservedAt(stale)).Should().Be("2026-11-16T19:45:00.000Z",
+            "the outage is served from the last-good entry");
+        var callsAfterStale = factory.Nws.Calls;
+
+        // Act — the upstream recovers; the stub returns to the fixtures.
+        factory.Nws.UseFixtures();
+        var fresh = await client.GetAsync("/api/v1/weather/today?lat=36.3525&lon=-94.2188");
+
+        // Assert — real upstream traffic again, and a report built at the
+        // advanced clock: a NEW observedAt, not the stale one.
+        fresh.StatusCode.Should().Be(HttpStatusCode.OK);
+        factory.Nws.Calls.Should().BeGreaterThan(callsAfterStale,
+            "recovery must hit the upstream again, not the cache");
+        (await ExtractObservedAt(fresh)).Should().Be("2026-11-16T19:47:00.000Z");
+
+        var body = await fresh.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(body);
+        document.RootElement.GetProperty("data").GetProperty("current")
+            .GetProperty("tempF").GetInt32().Should().Be(57, "live fixture data, not the cached report");
+    }
+
+    [Fact]
+    public async Task An_expired_last_good_report_stops_serving_and_answers_502()
+    {
+        // Arrange — fresh-report caching disabled, so the last-good entry
+        // (24h) is the only artifact. Advance the clock past ITS horizon,
+        // then fail the upstream: nothing cached is servable any more.
+        using var factory = await NewFactoryAsync(reportCacheSeconds: 0);
+        var client = AuthenticatedClient(factory);
+
+        var first = await client.GetAsync("/api/v1/weather/today?lat=36.3525&lon=-94.2188");
+        first.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        factory.Clock.Set("2026-11-17T19:46:00Z"); // 24h1m after the successful call
+        factory.Nws.RespondWith(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+
+        // Act
+        var second = await client.GetAsync("/api/v1/weather/today?lat=36.3525&lon=-94.2188");
+
+        // Assert — the stale-serve contract has a horizon: past it the
+        // endpoint answers 502 rather than presenting a day-old report as
+        // "today".
+        second.StatusCode.Should().Be(HttpStatusCode.BadGateway);
+        var body = await second.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(body);
+        document.RootElement.GetProperty("error").GetProperty("code").GetString()
+            .Should().Be("UPSTREAM_UNAVAILABLE");
+    }
+
+    [Fact]
     public async Task Second_identical_call_performs_no_upstream_http_calls()
     {
         // Arrange
@@ -404,7 +470,7 @@ public class WeatherSearchEndpointTests
     {
         // Arrange — Census answered with zero matches: a success, not an error.
         using var factory = await NewFactoryAsync();
-        factory.Geocoder.RespondWith(_ => NwsStubHandler.Ok("""{"result": {"addressMatches": []}}"""));
+        factory.Geocoder.RespondWith(_ => StubResponse.Ok("""{"result": {"addressMatches": []}}"""));
         var client = AuthenticatedClient(factory);
 
         // Act
@@ -461,13 +527,43 @@ public class WeatherSearchEndpointTests
 }
 
 /// <summary>
-/// The per-sub-app role policy gates both weather endpoints: with the
-/// weather sub-app DISABLED an ordinary authenticated user is denied with
-/// the 403 envelope, while the synthetic seed-admin grant still passes
-/// (bootstrap admins administer the portal regardless of registry state).
+/// The per-sub-app role policy is applied on the weather ROUTE GROUP, so it
+/// gates both endpoints structurally: an unauthenticated caller is answered
+/// by the 401 challenge envelope, and with the weather sub-app DISABLED an
+/// ordinary authenticated user is denied with the 403 envelope — while the
+/// synthetic seed-admin grant still passes (bootstrap admins administer the
+/// portal regardless of registry state).
 /// </summary>
 public class WeatherAuthorizationEndpointTests
 {
+    [Fact]
+    public async Task Unauthenticated_calls_to_both_endpoints_get_the_401_envelope()
+    {
+        // Arrange — no auth headers at all: the group policy's
+        // RequireAuthenticatedUser gates both routes, and the challenge is
+        // written by the real JwtBearer envelope writer.
+        using var factory = await NewFactoryAsync();
+        var client = factory.CreateClient();
+
+        // Act
+        var today = await client.GetAsync("/api/v1/weather/today?lat=36.3525&lon=-94.2188");
+        var search = await client.GetAsync("/api/v1/weather/search?q=Bentonville");
+
+        // Assert
+        today.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        search.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        today.Headers.GetValues("API-Version").Should().ContainSingle().Which.Should().Be("v1");
+
+        var body = await today.Content.ReadAsStringAsync();
+        using var document = JsonDocument.Parse(body);
+        var error = document.RootElement.GetProperty("error");
+        error.GetProperty("code").GetString().Should().Be("AUTH_UNAUTHENTICATED");
+        error.GetProperty("message").GetString()
+            .Should().Be("Please check your login credentials and try again.");
+
+        factory.Nws.Calls.Should().Be(0, "the challenge precedes any endpoint logic");
+    }
+
     [Fact]
     public async Task Disabled_weather_sub_app_gets_the_403_envelope_on_both_endpoints()
     {

@@ -9,9 +9,14 @@ namespace Portal.Api.Endpoints;
 /// <summary>
 /// The weather sub-app's endpoints (design.md §7), mapped by the host but
 /// owned by the module's service: every route sits under
-/// <c>/api/v1/weather</c>, carries the per-sub-app role policy (weather
-/// Viewer or better — the registry's default role grants every authenticated
-/// user) and answers in the response envelope.
+/// <c>/api/v1/weather</c> and answers in the response envelope.
+///
+/// The per-sub-app role policy is applied ON THE ROUTE GROUP (weather Viewer
+/// or better — the registry's default role grants every authenticated user),
+/// so a route added to the group later is protected structurally, not by
+/// remembering to decorate it. A future route needing a stricter role can
+/// still add its own requirement per endpoint — authorization requirements
+/// compose. Today none does.
 ///
 /// Wire error codes (design.md §9 + the safe customer texts):
 /// <list type="bullet">
@@ -26,6 +31,11 @@ public static class WeatherEndpoints
     public static IEndpointConventionBuilder MapWeatherEndpoints(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/v1/weather");
+
+        // Group-level, not per-endpoint: the policy is the group's structural
+        // invariant. (It includes RequireAuthenticatedUser, so anonymous
+        // callers are answered by the 401 challenge envelope.)
+        group.RequireSubAppRole("weather", SubAppRole.Viewer);
 
         group.MapGet("/today", async (
             string? lat,
@@ -59,7 +69,7 @@ public static class WeatherEndpoints
                     WeatherErrorMessages.UnsupportedLocation),
                 _ => UpstreamUnavailable(),
             };
-        }).RequireSubAppRole("weather", SubAppRole.Viewer);
+        });
 
         group.MapGet("/search", async (
             string? q,
@@ -74,7 +84,7 @@ public static class WeatherEndpoints
                     StatusCodes.Status400BadRequest,
                     WeatherErrorCodes.ValidationError,
                     WeatherErrorMessages.ValidationError,
-                    new[] { new { field = "q", reason = "required" } });
+                    new[] { new ValidationErrorDetail("q", "required") });
             }
 
             var result = await weather.SearchAsync(query, cancellationToken);
@@ -84,7 +94,7 @@ public static class WeatherEndpoints
                 WeatherSearchSuccess success => Results.Extensions.OkEnvelope(success.Locations),
                 _ => UpstreamUnavailable(),
             };
-        }).RequireSubAppRole("weather", SubAppRole.Viewer);
+        });
 
         return group;
     }
@@ -123,27 +133,35 @@ public static class WeatherErrorMessages
 }
 
 /// <summary>
+/// One validation failure as the wire carries it: the parameter name and why
+/// it failed. A named shape (not an anonymous object) so the details contract
+/// has one spelling — serialized as <c>{ field, reason }</c> by the
+/// envelope's camelCase policy.
+/// </summary>
+public sealed record ValidationErrorDetail(string Field, string Reason);
+
+/// <summary>
 /// Parsed-and-validated query coordinates: parseable decimals (invariant
 /// culture), latitude within [-90, 90] and longitude within [-180, 180].
 /// Every offending field is reported — the SPA highlights both inputs at
 /// once instead of fixing them one round-trip at a time.
 /// </summary>
-public sealed record Coordinates(double Latitude, double Longitude, IReadOnlyList<object> Errors)
+public sealed record Coordinates(double Latitude, double Longitude, IReadOnlyList<ValidationErrorDetail> Errors)
 {
     public static Coordinates From(string? latText, string? lonText)
     {
-        var errors = new List<object>();
+        var errors = new List<ValidationErrorDetail>();
         var latitude = Validate(latText, "lat", minimum: -90, maximum: 90, errors);
         var longitude = Validate(lonText, "lon", minimum: -180, maximum: 180, errors);
         return new Coordinates(latitude, longitude, errors);
     }
 
     private static double Validate(
-        string? text, string field, double minimum, double maximum, List<object> errors)
+        string? text, string field, double minimum, double maximum, List<ValidationErrorDetail> errors)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
-            errors.Add(new { field, reason = "required" });
+            errors.Add(new ValidationErrorDetail(field, "required"));
             return 0;
         }
 
@@ -153,13 +171,13 @@ public sealed record Coordinates(double Latitude, double Longitude, IReadOnlyLis
         if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
             double.IsNaN(value))
         {
-            errors.Add(new { field, reason = "must be a decimal number" });
+            errors.Add(new ValidationErrorDetail(field, "must be a decimal number"));
             return 0;
         }
 
         if (value < minimum || value > maximum)
         {
-            errors.Add(new { field, reason = $"outside [{minimum}, {maximum}]" });
+            errors.Add(new ValidationErrorDetail(field, $"outside [{minimum}, {maximum}]"));
             return 0;
         }
 

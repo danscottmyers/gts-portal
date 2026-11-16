@@ -3,6 +3,7 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Portal.Modules.Weather.Nws;
+using Portal.Modules.Weather.Time;
 using Portal.Modules.Weather.TodayReport;
 
 namespace Portal.Modules.Weather;
@@ -53,9 +54,11 @@ public sealed record WeatherSearchUpstreamUnavailable : WeatherSearchResult;
 /// drifting to every rebuild. A zero value disables the fresh entry entirely.</item>
 /// <item>The last successful report per location is kept 24 h ("last-good").
 /// When a fresh-cache miss meets an upstream failure it is served with its
-/// original <c>observedAt</c>; a "today" report older than that is useless,
-/// and the ceiling also bounds cache growth. Never written back into the
-/// fresh cache: the next request retries upstream, so recovery is immediate.</item>
+/// original <c>observedAt</c> — but only while it is younger than
+/// <see cref="LastGoodMaxAge"/>, evaluated against the <c>IClock</c>: a
+/// "today" report older than a day is no longer served, and past that
+/// horizon the endpoint answers 502. Never written back into the fresh
+/// cache: the next request retries upstream, so recovery is immediate.</item>
 /// </list>
 ///
 /// Failure classification (Task 8 decision log): an
@@ -63,14 +66,18 @@ public sealed record WeatherSearchUpstreamUnavailable : WeatherSearchResult;
 /// arriving after the request aborted — is a client disconnect and
 /// PROPAGATES to <c>GlobalErrorMiddleware</c>'s carve-out; any other
 /// cancellation is the upstream path's linked-token timeout and counts as an
-/// upstream failure, as does any other exception the upstream fetch throws
-/// (network, status, breaker-open, malformed payloads).
+/// upstream failure, as does any other exception the upstream fetch and
+/// payload parsing throw (network, status, breaker-open, malformed bodies).
+/// Everything that is OUR code — report assembly and the cache writes — sits
+/// outside the classified region, so a module bug surfaces as a 500, not a
+/// fake "NWS unavailable" 502.
 /// </summary>
 public sealed class WeatherService(
     NwsClient nwsClient,
     CensusGeocoderClient geocoder,
     IMemoryCache cache,
     IOptions<WeatherOptions> options,
+    IClock clock,
     ILogger<WeatherService> logger)
 {
     private const string KeyPrefix = "Portal.Weather";
@@ -78,13 +85,21 @@ public sealed class WeatherService(
     /// <summary>Point→gridpoint resolution lifetime (design.md §7: 24h).</summary>
     private static readonly TimeSpan PointCacheLifetime = TimeSpan.FromHours(24);
 
-    /// <summary>Last-good report lifetime — bounds both staleness and memory.</summary>
+    /// <summary>How old a last-good report may be and still be served — the
+    /// stale-serve horizon, evaluated against the <c>IClock</c> at serve time
+    /// (the cache entry's own real-time TTL is the memory bound; tests wind
+    /// the clock, which cannot move the cache's clock).</summary>
+    private static readonly TimeSpan LastGoodMaxAge = TimeSpan.FromHours(24);
+
+    /// <summary>Last-good report cache lifetime — the memory bound matching
+    /// <see cref="LastGoodMaxAge"/>.</summary>
     private static readonly TimeSpan LastGoodCacheLifetime = TimeSpan.FromHours(24);
 
     private readonly NwsClient _nwsClient = nwsClient;
     private readonly CensusGeocoderClient _geocoder = geocoder;
     private readonly IMemoryCache _cache = cache;
     private readonly WeatherOptions _options = options.Value;
+    private readonly IClock _clock = clock;
     private readonly ILogger<WeatherService> _logger = logger;
 
     /// <summary>
@@ -139,22 +154,31 @@ public sealed class WeatherService(
             _cache.Set(PointKey(coordinates), points, PointCacheLifetime);
         }
 
-        TodayWeatherReport report;
+        NwsForecast hourly;
+        NwsForecast forecast12h;
+        IReadOnlyList<NwsAlert> alerts;
         try
         {
-            var hourly = await _nwsClient.GetHourlyForecastAsync(
+            // HTTP calls AND payload parsing — parsing is the upstream's
+            // contract (an InvalidOperationException/JsonException from a
+            // malformed body is an upstream failure), so it stays classified.
+            hourly = await _nwsClient.GetHourlyForecastAsync(
                 points.ForecastHourlyUrl, cancellationToken);
-            var forecast12h = await _nwsClient.GetForecast12hAsync(
+            forecast12h = await _nwsClient.GetForecast12hAsync(
                 points.ForecastUrl, cancellationToken);
-            var alerts = await _nwsClient.GetActiveAlertsAsync(
+            alerts = await _nwsClient.GetActiveAlertsAsync(
                 latitude, longitude, cancellationToken);
-
-            report = _nwsClient.BuildTodayReport(points, hourly, forecast12h, alerts);
         }
         catch (Exception exception) when (IsUpstreamFailure(exception, cancellationToken))
         {
             return ServeLastGoodOrFail(coordinates, exception);
         }
+
+        // Report assembly is OUR code, not the upstream's: a mapping bug must
+        // surface as a 500 INTERNAL_ERROR, not masquerade as an "NWS
+        // unavailable" 502 that stale-serves on top — the same hazard class as
+        // the cache-write misclassification documented below.
+        var report = _nwsClient.BuildTodayReport(points, hourly, forecast12h, alerts);
 
         // Reached only when the upstream path succeeded. The cache writes sit
         // OUTSIDE the failure classifier on purpose: a cache failure is our
@@ -199,12 +223,14 @@ public sealed class WeatherService(
     }
 
     /// <summary>The stale-serve contract: the last successful report for the
-    /// location, with its original <c>observedAt</c> as the "as of" marker,
-    /// or the upstream-unavailable outcome when nothing was ever cached.</summary>
+    /// location, with its original <c>observedAt</c> as the "as of" marker —
+    /// while it is still younger than <see cref="LastGoodMaxAge"/> — or the
+    /// upstream-unavailable outcome when nothing servable is cached.</summary>
     private WeatherTodayResult ServeLastGoodOrFail(string coordinates, Exception failure)
     {
         if (_cache.TryGetValue(LastGoodKey(coordinates), out TodayWeatherReport? lastGood) &&
-            lastGood is not null)
+            lastGood is not null &&
+            _clock.UtcNow - lastGood.ObservedAt <= LastGoodMaxAge)
         {
             _logger.LogWarning(
                 failure,

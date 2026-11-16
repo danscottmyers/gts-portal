@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -45,9 +46,10 @@ public sealed class TestClock : IClock
 /// <item>DbContext on the InMemory provider with an explicit shared root,
 /// seeded with the weather sub-app row (enabled or disabled — the disabled
 /// variant drives the 403 suite).</item>
-/// <item>The header-driven test scheme as the default authentication; FORBID
-/// is redirected to the real JwtBearer scheme so a policy failure is answered
-/// by the production 403 envelope writer (the test scheme has no events).</item>
+/// <item>The header-driven test scheme as the default authentication;
+/// CHALLENGE and FORBID are redirected to the real JwtBearer scheme so an
+/// unauthenticated call and a policy failure are answered by the production
+/// envelope writers (the test scheme has no events).</item>
 /// <item><see cref="TestClock"/> replaces the module's system clock.</item>
 /// <item>The NWS and Census Geocoder HttpClients get stub primary handlers —
 /// requests never leave the process.</item>
@@ -89,18 +91,30 @@ public sealed class WeatherPortalApiFactory : PortalApiTestFactory
         {
             services.RemoveAll<DbContextOptions<PortalDbContext>>();
             services.AddDbContext<PortalDbContext>(options =>
-                options.UseInMemoryDatabase(TestDatabaseName, _databaseRoot));
+                options.UseInMemoryDatabase(TestDatabaseName, _databaseRoot)
+                    // Every per-test host builds its own EF internal service
+                    // provider — that is the point of factory-per-test
+                    // isolation. Past ~20 hosts in one test run, EF's
+                    // process-wide heuristic warning throws; production
+                    // builds exactly one provider, so the premise does not
+                    // apply here and the warning is ignored for these hosts.
+                    .ConfigureWarnings(warnings => warnings.Ignore(
+                        CoreEventId.ManyServiceProvidersCreatedWarning)));
 
             services.AddAuthentication(TestAuthHandler.SchemeName)
                 .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(
                     TestAuthHandler.SchemeName, _ => { });
 
-            // Policy failures must reach the REAL 403 envelope writer
-            // (JwtBearer's OnForbidden) even though authentication runs under
-            // the test scheme — otherwise the E2E could only see the bare
-            // framework 403 the test scheme's default handler emits.
+            // Policy outcomes reach the REAL JwtBearer envelope writers
+            // (OnChallenge / OnForbidden) even though authentication runs
+            // under the test scheme — otherwise the E2E could only see the
+            // bare framework 401/403 the test scheme's default handler
+            // emits.
             services.PostConfigure<AuthenticationOptions>(options =>
-                options.DefaultForbidScheme = JwtBearerDefaults.AuthenticationScheme);
+            {
+                options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
+                options.DefaultForbidScheme = JwtBearerDefaults.AuthenticationScheme;
+            });
 
             services.RemoveAll<IClock>();
             services.AddSingleton<IClock>(Clock);
