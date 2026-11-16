@@ -5,7 +5,16 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Explicit over transitive: this module uses IHttpClientBuilder for
+         its Polly resilience registration and IOptions for its settings. -->
+    <PackageReference Include="Microsoft.Extensions.Http" />
     <PackageReference Include="Microsoft.Extensions.Http.Polly" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+  </ItemGroup>
+
+  <!-- Lets Portal.Modules.Weather.Tests pin the fixture-parsing internals. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Portal.Modules.Weather.Tests" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,110 @@
+{
+  "@context": "https://raw.githubusercontent.com/oasis-tcs/odata-openapi/master/examples/Weather Alert.jsonld",
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.000.026.000.1234.2026-11-16T19:30:00-06:00",
+      "type": "Feature",
+      "geometry": null,
+      "properties": {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.000.026.000.1234.2026-11-16T19:30:00-06:00",
+        "areaDesc": "Benton, AR; Washington, AR",
+        "sent": "2026-11-16T19:30:00-06:00",
+        "effective": "2026-11-16T19:30:00-06:00",
+        "onset": "2026-11-16T19:45:00-06:00",
+        "expires": "2026-11-16T20:15:00-06:00",
+        "ends": "2026-11-16T20:15:00-06:00",
+        "status": "Actual",
+        "messageType": "Update",
+        "category": "Met",
+        "severity": "Severe",
+        "certainty": "Observed",
+        "urgency": "Immediate",
+        "event": "Severe Thunderstorm Warning",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "senderName": "NWS Tulsa OK",
+        "headline": "Severe Thunderstorm Warning issued for Benton County",
+        "description": "At 1:45 PM CST, a severe thunderstorm capable of producing 60 mph wind gusts was located near Centerton, moving northeast at 40 mph.",
+        "instruction": "For your protection move to an interior room on the lowest floor of a building."
+      }
+    },
+    {
+      "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.000.026.000.1234.2026-11-16T19:31:00-06:00",
+      "type": "Feature",
+      "geometry": null,
+      "properties": {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.000.026.000.1234.2026-11-16T19:31:00-06:00",
+        "areaDesc": "Benton, AR",
+        "sent": "2026-11-16T19:31:00-06:00",
+        "effective": "2026-11-16T19:31:00-06:00",
+        "onset": "2026-11-16T19:45:00-06:00",
+        "expires": "2026-11-16T20:20:00-06:00",
+        "ends": "2026-11-16T20:20:00-06:00",
+        "status": "Actual",
+        "messageType": "Update",
+        "category": "Met",
+        "severity": "Severe",
+        "certainty": "Observed",
+        "urgency": "Immediate",
+        "event": "Severe Thunderstorm Warning",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "senderName": "NWS Tulsa OK",
+        "headline": "Severe Thunderstorm Warning extended until 2:20 PM CST",
+        "description": "At 1:50 PM CST, a severe thunderstorm capable of producing 60 mph wind gusts was located near Rogers, moving northeast at 40 mph.",
+        "instruction": "For your protection move to an interior room on the lowest floor of a building."
+      }
+    },
+    {
+      "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.000.030.000.9876.2026-11-15T06:00:00-06:00",
+      "type": "Feature",
+      "geometry": null,
+      "properties": {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.000.030.000.9876.2026-11-15T06:00:00-06:00",
+        "areaDesc": "Benton, AR",
+        "sent": "2026-11-15T06:00:00-06:00",
+        "effective": "2026-11-15T06:00:00-06:00",
+        "onset": "2026-11-15T12:00:00-06:00",
+        "expires": "2026-11-15T12:00:00-06:00",
+        "ends": "2026-11-15T12:00:00-06:00",
+        "status": "Actual",
+        "messageType": "Alert",
+        "category": "Met",
+        "severity": "Minor",
+        "certainty": "Likely",
+        "urgency": "Expected",
+        "event": "Flood Advisory",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "senderName": "NWS Tulsa OK",
+        "headline": "Flood Advisory issued for Benton County",
+        "description": "Minor flooding in low-lying and poor drainage areas.",
+        "instruction": "Turn around, don't drown when encountering flooded roads."
+      }
+    },
+    {
+      "id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.000.031.000.5555.2026-11-16T18:00:00-06:00",
+      "type": "Feature",
+      "geometry": null,
+      "properties": {
+        "@id": "https://api.weather.gov/alerts/urn:oid:2.49.0.1.000.031.000.5555.2026-11-16T18:00:00-06:00",
+        "areaDesc": "Northwest Arkansas",
+        "sent": "2026-11-16T18:00:00-06:00",
+        "effective": "2026-11-16T18:00:00-06:00",
+        "onset": null,
+        "expires": null,
+        "ends": null,
+        "status": "Actual",
+        "messageType": "Alert",
+        "category": "Met",
+        "severity": "Moderate",
+        "certainty": "Possible",
+        "urgency": "Future",
+        "event": "Special Weather Statement",
+        "sender": "w-nws.webmaster@noaa.gov",
+        "senderName": "NWS Tulsa OK",
+        "headline": "Special Weather Statement issued for Northwest Arkansas",
+        "description": "A line of showers and thunderstorms will move across northwest Arkansas this evening. Gusty winds and brief heavy rain are possible.",
+        "instruction": null
+      }
+    }
+  ]
+}

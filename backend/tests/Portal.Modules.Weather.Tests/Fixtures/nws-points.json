@@ -1,0 +1,59 @@
+{
+  "@context": [
+    "https://geojson.org/geojson-ld/geojson-context.jsonld",
+    {
+      "wx": "https://api.weather.gov/ontology#",
+      "s": "https://schema.org/",
+      "unit": "http://codes.wmo.int/common/unit/"
+    }
+  ],
+  "id": "https://api.weather.gov/points/36.3525,-94.2188",
+  "type": "Feature",
+  "geometry": {
+    "type": "Point",
+    "coordinates": [-94.2188, 36.3525]
+  },
+  "properties": {
+    "@id": "https://api.weather.gov/points/36.3525,-94.2188",
+    "@type": "wx:Point",
+    "cwa": "TSA",
+    "cwaV2": "https://api.weather.gov/offices/TSA",
+    "forecastOffice": "https://api.weather.gov/offices/TSA",
+    "gridId": "TSA",
+    "gridPoint": {
+      "wfo": "TSA",
+      "x": 34,
+      "y": 84
+    },
+    "forecast": "https://api.weather.gov/gridpoints/TSA/34,84/forecast",
+    "forecastHourly": "https://api.weather.gov/gridpoints/TSA/34,84/forecast/hourly",
+    "forecastGridData": "https://api.weather.gov/gridpoints/TSA/34,84",
+    "observationStations": [
+      "https://api.weather.gov/stations/KVBT"
+    ],
+    "relativeLocation": {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [-94.1761, 36.3231]
+      },
+      "properties": {
+        "city": "Bentonville",
+        "state": "AR",
+        "distance": {
+          "unitCode": "wmoUnit:m",
+          "value": 4567
+        },
+        "bearing": {
+          "unitCode": "wmoUnit:degree_(angle)",
+          "value": 42
+        }
+      }
+    },
+    "forecastZone": "https://api.weather.gov/zones/forecast/ARZ101",
+    "county": "https://api.weather.gov/zones/county/ARC007",
+    "fireWeatherZone": "https://api.weather.gov/zones/fire/ARZ101",
+    "timeZone": "America/Chicago",
+    "observationStationsLastModified": "2026-11-15T18:30:00+00:00"
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "@context": [
+    "https://api.weather.gov/ontology",
+    {
+      "s": "https://schema.org/",
+      "unit": "http://codes.wmo.int/common/unit/"
+    }
+  ],
+  "id": "https://api.weather.gov/gridpoints/TSA/34,84/forecast",
+  "type": "Feature",
+  "geometry": {
+    "type": "Polygon",
+    "coordinates": [[[-94.25, 36.3], [-94.18, 36.3], [-94.18, 36.4], [-94.25, 36.4], [-94.25, 36.3]]]
+  },
+  "properties": {
+    "units": "us",
+    "forecastGenerator": "BaselineForecastGenerator",
+    "generatedAt": "2026-11-16T19:31:00+00:00",
+    "updateTime": "2026-11-16T19:15:32+00:00",
+    "validTimes": "2026-11-16T07:00:00+00:00/P7DT2H",
+    "elevation": {
+      "unitCode": "wmoUnit:m",
+      "value": 396
+    },
+    "periods": [
+      {
+        "number": 1,
+        "name": "Today",
+        "startTime": "2026-11-16T06:00:00-06:00",
+        "endTime": "2026-11-16T18:00:00-06:00",
+        "isDaytime": true,
+        "temperature": 64,
+        "temperatureUnit": "F",
+        "temperatureTrend": null,
+        "windSpeed": "10 to 15 mph",
+        "windDirection": "S",
+        "icon": "https://api.weather.gov/icons/land/day/tsra_hi,40?size=medium",
+        "shortForecast": "Chance Showers And Thunderstorms",
+        "detailedForecast": ""
+      },
+      {
+        "number": 2,
+        "name": "Tonight",
+        "startTime": "2026-11-16T18:00:00-06:00",
+        "endTime": "2026-11-17T06:00:00-06:00",
+        "isDaytime": false,
+        "temperature": 45,
+        "temperatureUnit": "F",
+        "temperatureTrend": null,
+        "windSpeed": "5 to 10 mph",
+        "windDirection": "SW",
+        "icon": "https://api.weather.gov/icons/land/night/tsra,50?size=medium",
+        "shortForecast": "Chance Showers And Thunderstorms then Mostly Clear",
+        "detailedForecast": "Showers and thunderstorms likely this evening, then gradually ending after midnight. Mostly clear skies overnight with a low around 45."
+      },
+      {
+        "number": 3,
+        "name": "Tuesday",
+        "startTime": "2026-11-17T06:00:00-06:00",
+        "endTime": "2026-11-17T18:00:00-06:00",
+        "isDaytime": true,
+        "temperature": 58,
+        "temperatureUnit": "F",
+        "temperatureTrend": null,
+        "windSpeed": "10 mph",
+        "windDirection": "N",
+        "icon": "https://api.weather.gov/icons/land/day/sunny?size=medium",
+        "shortForecast": "Sunny",
+        "detailedForecast": "Sunny. High near 58, with temperatures falling to around 50 in the afternoon."
+      }
+    ]
+  }
+}

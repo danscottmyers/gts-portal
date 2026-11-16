@@ -19,6 +19,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Fixture JSONs are embedded in the test assembly: no relative-path
+         guessing against build-output locations. -->
+    <EmbeddedResource Include="Fixtures\*.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Portal.Modules.Weather\Portal.Modules.Weather.csproj" />
     <ProjectReference Include="..\..\src\Portal.Core\Portal.Core.csproj" />
   </ItemGroup>
