@@ -51,9 +51,11 @@ public class PortalDbContext(DbContextOptions<PortalDbContext> options) : DbCont
         auditLogEntry.Property(a => a.ActorSub).HasMaxLength(64);
         auditLogEntry.Property(a => a.Action).HasMaxLength(64);
         auditLogEntry.Property(a => a.Target).HasMaxLength(128);
-        // Audit timestamps are UTC by contract — portal code always produces
-        // Kind=Utc or Kind=Unspecified values, which are stored as-is; only
-        // Kind=Local is converted defensively. Reads are always marked as Utc.
+        // Audit timestamps are UTC by contract. Npgsql 8 rejects non-UTC
+        // DateTime values for `timestamp with time zone` columns, so the
+        // write side is explicit: Kind=Local is converted, Kind=Unspecified
+        // is assumed UTC (by contract) and marked as such, Kind=Utc passes
+        // through. Reads are always marked as Utc.
         auditLogEntry.Property(a => a.OccurredAt)
             .HasConversion(new ValueConverter<DateTime, DateTime>(
                 value => NormalizeOnWrite(value),
@@ -61,17 +63,20 @@ public class PortalDbContext(DbContextOptions<PortalDbContext> options) : DbCont
     }
 
     /// <summary>
-    /// Write side of the audit-timestamp contract: values pass through
-    /// unchanged (portal code produces UTC — Kind=Utc or Kind=Unspecified);
-    /// only Kind=Local is converted to UTC rather than being re-interpreted
-    /// as unspecified local time.
+    /// Write side of the audit-timestamp contract: Kind=Local is converted to
+    /// UTC; Kind=Unspecified is assumed UTC (portal code never produces local
+    /// timestamps) and explicitly marked as such, because Npgsql 8 rejects
+    /// non-UTC values for <c>timestamp with time zone</c> columns; Kind=Utc
+    /// passes through unchanged.
     /// </summary>
-    private static DateTime NormalizeOnWrite(DateTime value) =>
+    internal static DateTime NormalizeOnWrite(DateTime value) =>
         value.Kind switch
         {
             DateTimeKind.Local => value.ToUniversalTime(),
-            // Utc and Unspecified are already UTC by contract; an unnamed
-            // value (not expected to exist) passes through unchanged too.
+            // Kind=Unspecified is assumed UTC by contract; mark it explicitly
+            // so Npgsql accepts it instead of throwing at SaveChanges.
+            DateTimeKind.Unspecified => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+            // DateTimeKind has exactly three members; this arm is Kind=Utc.
             _ => value,
         };
 
