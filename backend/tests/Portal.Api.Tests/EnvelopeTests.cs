@@ -1,7 +1,9 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Portal.Api.Middleware;
@@ -35,7 +37,7 @@ public class EnvelopeTests
 
         // Assert
         context.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
-        context.Response.ContentType.Should().StartWith("application/json");
+        context.Response.ContentType.Should().Be("application/json; charset=utf-8");
 
         document.RootElement.GetProperty("data").GetProperty("current").GetInt32().Should().Be(72);
 
@@ -77,7 +79,7 @@ public class EnvelopeTests
 
         // Assert
         context.Response.StatusCode.Should().Be(StatusCodes.Status422UnprocessableEntity);
-        context.Response.ContentType.Should().StartWith("application/json");
+        context.Response.ContentType.Should().Be("application/json; charset=utf-8");
 
         var error = document.RootElement.GetProperty("error");
         error.GetProperty("code").GetString().Should().Be("DOMAIN_UNSUPPORTED_LOCATION");
@@ -133,12 +135,33 @@ public class EnvelopeTests
     }
 
     [Fact]
+    public void Timestamp_formatter_treats_unspecified_kind_as_utc_like_the_write_side()
+    {
+        // Arrange — kindless values follow the project-wide UTC contract (the
+        // same one PortalDbContext.NormalizeOnWrite applies on the write side):
+        // treated AS UTC, no wall-clock shift. (Before this was aligned, the
+        // formatter passed Unspecified to ToUniversalTime, which treats it as
+        // LOCAL and shifts the value by the machine's offset.)
+        var unspecified = new DateTime(2026, 1, 2, 3, 4, 5, 0, DateTimeKind.Unspecified);
+
+        // Act
+        var formatted = EnvelopeMeta.FormatTimestamp(unspecified);
+
+        // Assert — the same wall clock, marked and emitted as UTC.
+        formatted.Should().Be("2026-01-02T03:04:05.000Z");
+        formatted.Should().MatchRegex(TimestampPattern);
+    }
+
+    [Fact]
     public void RequestId_falls_back_to_a_generated_req_guid_when_no_trace_identifier_is_available()
     {
         // Act + Assert — null and blank both count as "unavailable"; the
-        // generated id is always a "req_"-prefixed 32-hex GUID.
-        EnvelopeMeta.ForRequest(null).RequestId.Should().MatchRegex("^req_[0-9a-f]{32}$");
-        EnvelopeMeta.ForRequest("   ").RequestId.Should().MatchRegex("^req_[0-9a-f]{32}$");
+        // minted id is always a "req_"-prefixed 32-hex GUID. The mint goes
+        // through NormalizeRequestId, the one place that decides ids.
+        var fromNull = EnvelopeMeta.ForRequest(EnvelopeMeta.NormalizeRequestId(null)).RequestId;
+        var fromBlank = EnvelopeMeta.ForRequest(EnvelopeMeta.NormalizeRequestId("   ")).RequestId;
+        fromNull.Should().MatchRegex("^req_[0-9a-f]{32}$");
+        fromBlank.Should().MatchRegex("^req_[0-9a-f]{32}$");
     }
 
     private static (HttpContext Context, MemoryStream Body) Capture()
@@ -181,7 +204,7 @@ public class GlobalErrorMiddlewareTests
 
         // Assert — envelope shape.
         context.Response.StatusCode.Should().Be(StatusCodes.Status500InternalServerError);
-        context.Response.ContentType.Should().StartWith("application/json");
+        context.Response.ContentType.Should().Be("application/json; charset=utf-8");
 
         body.Position = 0;
         using var document = await JsonDocument.ParseAsync(body);
@@ -245,6 +268,203 @@ public class GlobalErrorMiddlewareTests
         // Assert
         nextCalled.Should().BeTrue();
         context.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
+    }
+
+    [Fact]
+    public async Task Aborted_request_is_logged_at_debug_and_propagates_without_an_error_envelope()
+    {
+        // Arrange — the client is already gone (RequestAborted canceled). Any
+        // late failure is a symptom of the disconnect, not an app error: it
+        // must not be logged as an unhandled 500 nor answered with an
+        // envelope nobody will read.
+        var leak = new InvalidOperationException("SECRET-DB-PASSWORD");
+        var (context, body) = Capture();
+        context.TraceIdentifier = "req_test-123";
+        context.RequestAborted = new CancellationToken(canceled: true);
+        var logger = new CapturingLogger();
+        var middleware = new GlobalErrorMiddleware(_ => Task.FromException(leak), logger);
+
+        // Act
+        var act = () => middleware.InvokeAsync(context);
+
+        // Assert — the exception propagates for the server to handle, nothing
+        // is written, and the log stays at Debug.
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("SECRET-DB-PASSWORD");
+        body.Length.Should().Be(0);
+        logger.Level.Should().Be(LogLevel.Debug);
+        logger.RenderedMessage.Should().Contain("req_test-123");
+        logger.CapturedException.Should().BeSameAs(leak);
+    }
+
+    [Fact]
+    public async Task Cancellation_bound_to_the_request_token_propagates_without_an_error_envelope()
+    {
+        // Arrange — the request is not aborted YET, but the exception is an
+        // OperationCanceledException bound to the request's own abort token
+        // (downstream code honoring RequestAborted). Same carve-out as an
+        // already-aborted request. (TaskCanceledException derives from
+        // OperationCanceledException, so it is covered by the same check.)
+        using var cts = new CancellationTokenSource();
+        var (context, body) = Capture();
+        context.RequestAborted = cts.Token;
+        var logger = new CapturingLogger();
+        var middleware = new GlobalErrorMiddleware(
+            _ => throw new OperationCanceledException(cts.Token),
+            logger);
+
+        // Act
+        var act = () => middleware.InvokeAsync(context);
+
+        // Assert
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        body.Length.Should().Be(0);
+        logger.Level.Should().Be(LogLevel.Debug);
+    }
+
+    [Fact]
+    public async Task Cancellation_from_another_source_is_still_an_unexpected_500_error()
+    {
+        // Arrange — an OperationCanceledException tied to some OTHER token
+        // (e.g. an endpoint's internal timeout) is NOT a client disconnect:
+        // it stays an unexpected exception and becomes the safe 500 envelope.
+        using var requestCts = new CancellationTokenSource();
+        using var foreignCts = new CancellationTokenSource();
+        var (context, body) = Capture();
+        context.TraceIdentifier = "req_test-123";
+        context.RequestAborted = requestCts.Token;
+        var logger = new CapturingLogger();
+        var middleware = new GlobalErrorMiddleware(
+            _ => throw new OperationCanceledException(foreignCts.Token),
+            logger);
+
+        // Act — must NOT propagate; the middleware answers instead.
+        await middleware.InvokeAsync(context);
+
+        // Assert
+        context.Response.StatusCode.Should().Be(StatusCodes.Status500InternalServerError);
+        body.Position = 0;
+        using var document = await JsonDocument.ParseAsync(body);
+        document.RootElement.GetProperty("error").GetProperty("code").GetString().Should().Be("INTERNAL_ERROR");
+        logger.Level.Should().Be(LogLevel.Error);
+    }
+
+    [Fact]
+    public async Task Exception_after_the_response_started_propagates_without_writing_an_envelope()
+    {
+        // Arrange — a response that already started cannot take an envelope.
+        // DefaultHttpContext.Response.StartAsync() does not set HasStarted,
+        // so the started state is injected with a one-property feature stub.
+        var leak = new InvalidOperationException("SECRET-DB-PASSWORD");
+        var (context, body) = Capture();
+        context.TraceIdentifier = "req_test-123";
+        context.Features.Set<IHttpResponseFeature>(new StartedResponseFeature());
+        var logger = new CapturingLogger();
+        var middleware = new GlobalErrorMiddleware(_ => Task.FromException(leak), logger);
+
+        // Act
+        var act = () => middleware.InvokeAsync(context);
+
+        // Assert — original exception propagates; no envelope bytes appear;
+        // the failure was still logged in full at Error level before the rethrow.
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("SECRET-DB-PASSWORD");
+        body.Length.Should().Be(0);
+        logger.Level.Should().Be(LogLevel.Error);
+        logger.CapturedException.Should().BeSameAs(leak);
+    }
+
+    [Fact]
+    public async Task Buffered_garbage_is_discarded_so_the_envelope_is_the_whole_body()
+    {
+        // Arrange — a failing stage wrote buffered (unflushed) bytes before
+        // throwing; the middleware must reset the body so the envelope is the
+        // entire response, not appended junk.
+        var (context, body) = Capture();
+        context.TraceIdentifier = "req_test-123";
+        var junk = Encoding.ASCII.GetBytes("GARBAGE-UNFLUSHED-BYTES");
+        context.Response.Body.Write(junk, 0, junk.Length);
+        var middleware = new GlobalErrorMiddleware(
+            _ => throw new InvalidOperationException("SECRET-DB-PASSWORD"),
+            NullLogger<GlobalErrorMiddleware>.Instance);
+
+        // Act
+        await middleware.InvokeAsync(context);
+
+        // Assert — the body parses as an envelope from byte zero, with no
+        // leftover garbage (Parse would fail on any leading junk anyway).
+        context.Response.StatusCode.Should().Be(StatusCodes.Status500InternalServerError);
+        body.Position = 0;
+        using var document = await JsonDocument.ParseAsync(body);
+        var error = document.RootElement.GetProperty("error");
+        error.GetProperty("code").GetString().Should().Be("INTERNAL_ERROR");
+        error.GetProperty("message").GetString()
+            .Should().Be("Something went wrong on our end. We're working to fix it.");
+
+        var raw = Encoding.UTF8.GetString(body.ToArray());
+        raw.Should().StartWith("{");
+        raw.Should().NotContain("GARBAGE-UNFLUSHED-BYTES");
+    }
+
+    [Fact]
+    public async Task Log_line_and_error_envelope_carry_the_same_request_id()
+    {
+        // Arrange — with no TraceIdentifier available the id is minted; the
+        // mint must happen ONCE so the log line and the envelope carry the
+        // same id (they used to normalize independently and diverge).
+        var (context, body) = Capture();
+        context.TraceIdentifier = "";
+        var logger = new CapturingLogger();
+        var middleware = new GlobalErrorMiddleware(
+            _ => throw new InvalidOperationException("SECRET-DB-PASSWORD"),
+            logger);
+
+        // Act
+        await middleware.InvokeAsync(context);
+
+        // Assert
+        var loggedId = ExtractRequestId(logger.RenderedMessage!);
+        var envelopeId = ExtractRequestId(ExtractEnvelopeRequestId(body));
+        loggedId.Should().Be(envelopeId);
+    }
+
+    private static string ExtractEnvelopeRequestId(MemoryStream body)
+    {
+        body.Position = 0;
+        using var document = JsonDocument.Parse(body);
+        return document.RootElement.GetProperty("meta").GetProperty("requestId").GetString()!;
+    }
+
+    private static string ExtractRequestId(string text)
+    {
+        var match = Regex.Match(text, "req_[0-9a-f]{32}");
+        match.Success.Should().BeTrue("a minted requestId 'req_<32 hex>' should appear in {0}", text);
+        return match.Value;
+    }
+
+    /// <summary>
+    /// One-property response feature stub marking the response as started —
+    /// the only member the middleware reads on this path.
+    /// </summary>
+    private sealed class StartedResponseFeature : IHttpResponseFeature
+    {
+        public bool HasStarted => true;
+
+        public Stream Body
+        {
+            get => throw new NotSupportedException("Nothing may write after HasStarted.");
+            set => throw new NotSupportedException();
+        }
+
+        public IHeaderDictionary Headers { get; set; } = new HeaderDictionary();
+
+        public int StatusCode { get; set; }
+
+        public string? ReasonPhrase { get; set; }
+
+        public void OnStarting(Func<object, Task> callback, object state) =>
+            throw new NotSupportedException("OnStarting is unavailable once the response has started.");
+
+        public void OnCompleted(Func<object, Task> callback, object state) =>
+            throw new NotSupportedException();
     }
 
     private static (HttpContext Context, MemoryStream Body) Capture()

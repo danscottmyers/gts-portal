@@ -72,3 +72,36 @@ now a direct, version-less runtime dependency of `Portal.Core` (CPM-pinned
 the migration snapshot only, with `Portal.Api` referencing the provider
 directly. This supersedes the design-time-only posture recorded in the
 Task 3-era entry above.
+
+## 2026-11-16 — Response envelope meta and middleware behavior (Task 5)
+
+Three consequential choices locked in with the API response envelope and
+`GlobalErrorMiddleware`:
+
+- **`meta.timestamp` is serialized as a pre-formatted string** in exactly
+  `yyyy-MM-ddTHH:mm:ss.fffZ` (invariant culture, UTC, always three fractional
+  digits). System.Text.Json's default DateTime writer emits a round-trippable
+  form that drops the fractional part entirely when the milliseconds happen to
+  be zero, which the Ashley API standard's fixed shape forbids; storing the
+  already-formatted string in `EnvelopeMeta` pins the contract in the type
+  system instead of in a serializer option. Kind handling mirrors the
+  write-side UTC contract (`PortalDbContext.NormalizeOnWrite`): Unspecified is
+  treated as UTC, Local is converted, Utc passes through.
+- **Unmatched routes keep the plain framework 404** — the global error
+  middleware is not a response-shaping middleware, and no fallback endpoint
+  wraps 404s in the envelope. Every real endpoint will envelope its own
+  responses as it lands (Tasks 6/7/9); if a decision is later made to wrap
+  404s too, that is a deliberate change, not drift.
+- **`requestId` rule**: the value comes from `HttpContext.TraceIdentifier`
+  verbatim (so it matches what the hosting logs emit for the same request);
+  when no trace identifier is available, an id is minted once as
+  `req_` + 32 hex chars — the `req_` prefix consistently marks minted ids. The
+  mint happens in exactly one place (`EnvelopeMeta.NormalizeRequestId`) and is
+  threaded into both the error log line and the error envelope, so they can
+  never carry different ids.
+
+The same middleware also carves client-disconnect failures out of the 500
+path: an aborted request, or an `OperationCanceledException` bound to the
+request's own abort token, is logged at Debug and rethrown to the server
+rather than answered with an envelope nobody will read — while cancellation
+from any other source stays an unexpected exception and becomes the safe 500.

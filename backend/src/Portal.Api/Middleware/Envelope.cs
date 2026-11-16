@@ -25,21 +25,35 @@ public sealed record EnvelopeMeta(
     // pre-formatted here rather than a DateTime serialized downstream.
     internal const string TimestampFormat = "yyyy-MM-dd'T'HH:mm:ss.fff'Z'";
 
-    /// <summary>Builds the meta block for the current request.</summary>
-    public static EnvelopeMeta ForRequest(string? traceIdentifier) =>
-        new(FormatTimestamp(DateTime.UtcNow), ApiVersion, NormalizeRequestId(traceIdentifier));
+    /// <summary>
+    /// Builds the meta block for a response. <paramref name="requestId"/> must
+    /// already be normalized — pass <see cref="NormalizeRequestId"/> output so
+    /// the log line and the envelope share one minted id.
+    /// </summary>
+    internal static EnvelopeMeta ForRequest(string requestId) =>
+        new(FormatTimestamp(DateTime.UtcNow), ApiVersion, requestId);
 
     /// <summary>
     /// Formats an instant as ISO 8601 UTC with exactly three fractional digits
-    /// and a trailing Z, invariant culture. Non-UTC inputs are converted.
+    /// and a trailing Z, invariant culture. Kind handling follows the
+    /// project-wide UTC contract (PortalDbContext.NormalizeOnWrite on the
+    /// write side): Utc passes through, Local is converted, and Unspecified is
+    /// treated AS UTC. Production only ever passes DateTime.UtcNow.
     /// </summary>
-    internal static string FormatTimestamp(DateTime value) =>
-        value.ToUniversalTime().ToString(TimestampFormat, CultureInfo.InvariantCulture);
+    internal static string FormatTimestamp(DateTime value)
+    {
+        var normalized = value.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(value, DateTimeKind.Utc)
+            : value;
+        return normalized.ToUniversalTime().ToString(TimestampFormat, CultureInfo.InvariantCulture);
+    }
 
     /// <summary>
-    /// Uses the pipeline's TraceIdentifier verbatim so the id matches what the
-    /// hosting logs emit for the same request; when none was supplied it mints
-    /// a "req_"-prefixed GUID so every response stays correlatable.
+    /// Normalizes the pipeline's TraceIdentifier into the request id shared by
+    /// the error log line and the envelope: the TraceIdentifier verbatim (it
+    /// matches what the hosting logs emit for the same request), or a
+    /// "req_"-prefixed GUID when none was supplied — the prefix marks minted
+    /// ids.
     /// </summary>
     internal static string NormalizeRequestId(string? traceIdentifier) =>
         string.IsNullOrWhiteSpace(traceIdentifier)
@@ -82,23 +96,35 @@ internal sealed class EnvelopeResult : IResult
     private readonly int _statusCode;
     private readonly object? _data;
     private readonly EnvelopeError? _error;
+    private readonly string? _requestId;
 
-    private EnvelopeResult(int statusCode, object? data, EnvelopeError? error)
+    private EnvelopeResult(int statusCode, object? data, EnvelopeError? error, string? requestId)
     {
         _statusCode = statusCode;
         _data = data;
         _error = error;
+        _requestId = requestId;
     }
 
     public static EnvelopeResult Success(object? data) =>
-        new(StatusCodes.Status200OK, data, error: null);
+        new(StatusCodes.Status200OK, data, error: null, requestId: null);
 
     public static EnvelopeResult Failure(int statusCode, string code, string message, object? details = null) =>
-        new(statusCode, data: null, error: new EnvelopeError(code, message, details));
+        new(statusCode, data: null, error: new EnvelopeError(code, message, details), requestId: null);
+
+    /// <summary>
+    /// Failure overload for GlobalErrorMiddleware, which logs and answers with
+    /// the SAME requestId: pass the already-normalized id so the log line and
+    /// the envelope can never carry different minted ids. The parameter order
+    /// differs from the public overload — always call with named arguments.
+    /// </summary>
+    internal static EnvelopeResult Failure(int statusCode, string requestId, string code, string message) =>
+        new(statusCode, data: null, error: new EnvelopeError(code, message), requestId);
 
     public async Task ExecuteAsync(HttpContext httpContext)
     {
-        var meta = EnvelopeMeta.ForRequest(httpContext.TraceIdentifier);
+        var requestId = _requestId ?? EnvelopeMeta.NormalizeRequestId(httpContext.TraceIdentifier);
+        var meta = EnvelopeMeta.ForRequest(requestId);
         object envelope = _error is null
             ? new SuccessEnvelope(_data, meta)
             : new ErrorEnvelope(_error, meta);

@@ -34,7 +34,25 @@ public sealed class GlobalErrorMiddleware
         }
         catch (Exception exception)
         {
+            // One normalized id shared by the log line and — when one is
+            // written — the error envelope below.
             var requestId = EnvelopeMeta.NormalizeRequestId(context.TraceIdentifier);
+
+            if (IsClientDisconnect(context, exception))
+            {
+                // The client is gone: nobody is reading, so a 500 envelope
+                // cannot be delivered and the failure is not an application
+                // error. Log quietly and let the server tear down the
+                // connection.
+                _logger.LogDebug(
+                    exception,
+                    "Client disconnected; request abandoned {RequestId} on {Method} {Path}",
+                    requestId,
+                    context.Request.Method,
+                    context.Request.Path);
+                throw;
+            }
+
             _logger.LogError(
                 exception,
                 "Unhandled exception for request {RequestId} on {Method} {Path}",
@@ -58,10 +76,27 @@ public sealed class GlobalErrorMiddleware
                 context.Response.Body.SetLength(0);
             }
 
-            await Results.Extensions.FailEnvelope(
-                StatusCodes.Status500InternalServerError,
-                ErrorCode,
-                SafeMessage).ExecuteAsync(context);
+            await EnvelopeResult.Failure(
+                statusCode: StatusCodes.Status500InternalServerError,
+                requestId: requestId,
+                code: ErrorCode,
+                message: SafeMessage).ExecuteAsync(context);
         }
     }
+
+    /// <summary>
+    /// True when the failure is the client vanishing rather than the app
+    /// misbehaving: either the request is already aborted, or the exception is
+    /// an <see cref="OperationCanceledException"/> bound to the request's own
+    /// abort token (TaskCanceledException derives from it, so it is covered).
+    /// The CanBeCanceled guard keeps a bare tokenless cancellation from
+    /// matching an unset request token. Cancellation from any OTHER source is
+    /// NOT a client disconnect — unexpected cancellation still becomes a 500
+    /// envelope.
+    /// </summary>
+    private static bool IsClientDisconnect(HttpContext context, Exception exception) =>
+        context.RequestAborted.IsCancellationRequested
+        || (exception is OperationCanceledException canceled
+            && context.RequestAborted.CanBeCanceled
+            && canceled.CancellationToken == context.RequestAborted);
 }
