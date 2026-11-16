@@ -15,6 +15,9 @@ node_modules/
 dist/
 
 # Environment / secrets
+# Bare `.env` only (exact-name match, no glob) — `.env.development` carries
+# only non-secret local config (OIDC URLs/client id) and is committed
+# intentionally; never commit real secrets in any env file.
 .env
 
 # Local databases

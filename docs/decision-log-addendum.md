@@ -493,3 +493,61 @@ client and report mapping; each one constrains Task 9's endpoint work.
   payload stays canonical. The clock is likewise pinned per factory
   (`TestClock`), because with the real clock the fixture-driven report's
   "today" window (and alert expiry) is a moving target.
+
+## 2026-11-16 - Frontend auth package check and the local design-system CSS (Task 10)
+
+- **`@ashley/auth-react` does not resolve; the documented fallback applies.**
+  `npm view @ashley/auth-react version` returned E404 against the configured
+  Ashley npm feed (artifactory `ashley-npm`), matching the design doc's
+  dependencies/open-items row. Per the plan, the SPA builds the Ashley auth
+  surface over `react-oidc-context` (3.3.1) + `oidc-client-ts` (3.5.0) with
+  EXACTLY the Ashley names - `AuthProvider` and `useAuth`
+  (`src/app/AuthProvider.tsx`), `usePermissions`/`PermissionsProvider`
+  (`src/lib/permissions.tsx`) and `PermissionGuard`
+  (`src/app/PermissionGuard.tsx`). Call sites use only those names, so a
+  later package swap is mechanical: it re-implements the two files'
+  internals and nothing else. Config arrives from
+  `VITE_OIDC_AUTHORITY`/`VITE_OIDC_CLIENT_ID` (`.env.development` committed,
+  no secrets); sign-in is redirect-only (no popup), PKCE S256 comes from
+  oidc-client-ts's code-flow default (`disablePKCE` stays false) with
+  `response_type: 'code'` pinned explicitly; silent renew reuses the
+  `/callback` route; the user store is sessionStorage (session-scoped
+  tokens), `automaticSilentRenew` on.
+- **The ads-* CSS is a faithful LOCAL implementation of the documented
+  design system, not a hand-rolled alternative.** The internal design-system
+  package is not available in the feeds this repo can reach, so
+  `frontend/src/styles/ads.css` implements the documented classes directly:
+  tokens (colors, 4px-based spacing with `--ads-space-1` = 8px, radii,
+  shadows) as CSS custom properties; the mobile standard's breakpoints
+  (576/768/992/1200/1400, min-width), 44px touch targets, `clamp()` fluid
+  type scale and 16px mobile inputs; BEM `ads-` classes per the naming
+  conventions and component catalog (button variants/sizes/states, headings,
+  text, card, toast, role badge, user profile, combobox, error boundary,
+  auth overlay, navbar, container/grid, skeleton). Token-derived colors only
+  in the component layer (stylelint in Task 14 enforces it), WCAG-AA-checked
+  pairs documented in the file header. Two small extensions beyond the
+  listed elements: `ads-user-profile__meta` (stacks name over email) and
+  `ads-toast__message`/`__actions` (message + Retry row); both are plain BEM
+  elements inside existing blocks.
+- **create-vite v9 template differences accepted, with two deliberate
+  adjustments.** The template now ships oxlint (kept - `npm run lint`),
+  TypeScript ~7.0.2 (native tsc), Vite 8 and React 19.3. Adjustments:
+  (1) `strict: true` was re-added to `tsconfig.app.json` - the v9 template
+  stopped setting it and the older template default is load-bearing for a
+  codebase that leans on null-safety; (2) test files are type-checked by the
+  build (they live under `src/`) and import their test APIs explicitly
+  rather than relying on `vitest/globals` types in the app tsconfig.
+  `@testing-library/dom` was added beyond the planned dev-deps list because
+  @testing-library/react v16 declares it a required peer.
+- **apiFetch contract decisions.** Base path is `/api`; callers may pass
+  either `/v1/...` or `/api/v1/...` (normalized). The bearer token comes
+  from a module-level token provider wired by AuthProvider's bridge, so
+  `lib/api` stays auth-agnostic. Success unwraps `data` (including explicit
+  `data: null`); a 200 without the documented envelope is thrown as
+  `API_CONTRACT_VIOLATION` rather than trusted; error responses without an
+  envelope (bare proxy pages) fall back to safe per-status messages
+  mirroring the backend's wire texts. 401 is NOT auto-retried or redirected
+  inside the fetch layer: proactive silent renew makes a wire 401 mean
+  "genuinely unauthenticated", and the thrown `AUTH_UNAUTHENTICATED` ApiError
+  is handled by PermissionGuard (sign-in prompt) - keeping fetch
+  side-effect-free.

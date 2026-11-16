@@ -1,0 +1,1101 @@
+/* ==========================================================================
+   Ashley Design System (ads-*) — GTS Portal local implementation
+
+   The internal design-system package is not available in the package feeds
+   this repo can reach (see docs/decision-log-addendum.md, Task 10 entry), so
+   this file is a faithful LOCAL implementation of the documented ads-*
+   classes from the Ashley design-system standards:
+
+   - Naming Conventions v1.0.0 — modified BEM, `ads-` prefix, kebab-case,
+     `__` elements, `--` modifiers.
+   - Mobile Responsive Standards v1.0.0 — min-width breakpoints at
+     576 / 768 / 992 / 1200 / 1400px; 44px x 44px touch targets with 8px
+     spacing; fluid typography via clamp(); 16px inputs on mobile (iOS zoom
+     prevention); 1-col / 2-col / auto-fit(minmax(300px, 1fr)) grids.
+   - Component Catalog — button variants/sizes/states, typography, card,
+     toast, role badge, user profile, combobox (ARIA), auth overlay,
+     error surfaces.
+
+   RULES for anything added here later:
+   - All colors/shadows come from the token block below — no raw hex/rgba
+     outside it (Task 14's stylelint enforces this).
+   - BEM: `ads-block`, `ads-block__element`, `ads-block--modifier`.
+   - Interactive elements keep the 44px target and a :focus-visible ring.
+
+   WCAG-AA contrast pairs (checked when chosen, token -> measured ratio):
+     #ffffff  on --ads-color-primary (#0066cc)   5.6:1  AA
+     #ffffff  on --ads-color-error   (#b91c1c)   6.4:1  AA
+     #ffffff  on --ads-color-success (#15803d)   5.0:1  AA
+     --ads-color-text-primary  (#0f172a) on #ffffff  17.9:1  AAA
+     --ads-color-text-secondary(#334155) on #ffffff  10.9:1  AAA
+     --ads-color-text-muted    (#64748b) on #ffffff   4.8:1  AA
+     --ads-color-primary       on #ffffff (text/links) 5.6:1  AA
+     --ads-color-error         on #ffffff (text)       6.4:1  AA
+     --ads-color-success       on #ffffff (text)       5.0:1  AA
+     --ads-color-warning-text  (#92400e) on #ffffff    6.2:1  AA
+     --ads-color-on-surface on --ads-color-primary-soft (#e8f1fb) ~15:1 AA
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   Design tokens
+   -------------------------------------------------------------------------- */
+
+:root {
+  color-scheme: light;
+
+  /* Brand + semantic palette. Primary is the PWA-standard #0066cc. */
+  --ads-color-primary: #0066cc;
+  --ads-color-primary-hover: #0052a3;
+  --ads-color-primary-active: #003d7a;
+  --ads-color-primary-soft: #e8f1fb;      /* selected/hover surfaces under primary */
+  --ads-color-on-primary: #ffffff;
+
+  --ads-color-success: #15803d;
+  --ads-color-success-soft: #ecfdf3;
+  --ads-color-warning: #b45309;           /* accents (borders, dots) only */
+  --ads-color-warning-text: #92400e;      /* warning TEXT — AA on white */
+  --ads-color-warning-soft: #fffbeb;
+  --ads-color-error: #b91c1c;
+  --ads-color-error-hover: #991b1b;
+  --ads-color-error-soft: #fef2f2;
+  --ads-color-info: #0369a1;
+
+  /* Neutral scale (slate) */
+  --ads-gray-50: #f8fafc;
+  --ads-gray-100: #f1f5f9;
+  --ads-gray-200: #e2e8f0;
+  --ads-gray-300: #cbd5e1;
+  --ads-gray-400: #94a3b8;
+  --ads-gray-600: #475569;
+  --ads-gray-700: #334155;
+  --ads-gray-900: #0f172a;
+
+  /* Surfaces + text */
+  --ads-color-surface: #ffffff;
+  --ads-color-surface-muted: #f8fafc;
+  --ads-color-background: #f4f6f8;
+  --ads-color-border: #cbd5e1;
+  --ads-color-text-primary: #0f172a;
+  --ads-color-text-secondary: #334155;
+  --ads-color-text-muted: #64748b;
+  --ads-color-on-surface: #0f172a;
+
+  /* Dimmed/blurred scrim behind auth overlays */
+  --ads-color-overlay-scrim: rgba(248, 250, 252, 0.82);
+  /* Sheen used by skeleton shimmer */
+  --ads-skeleton-sheen: rgba(255, 255, 255, 0.6);
+
+  /* Elevation */
+  --ads-shadow-1: 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.1);
+  --ads-shadow-2: 0 4px 12px rgba(15, 23, 42, 0.14);
+
+  /* Spacing — 4px base scale; --ads-space-1 (8px) is the minimum gap
+     between interactive touch targets (mobile standard). */
+  --ads-space-0: 0;
+  --ads-space-05: 0.25rem;  /* 4px  */
+  --ads-space-1: 0.5rem;    /* 8px  */
+  --ads-space-2: 1rem;      /* 16px */
+  --ads-space-3: 1.5rem;    /* 24px */
+  --ads-space-4: 2rem;      /* 32px */
+  --ads-space-5: 3rem;      /* 48px */
+  --ads-space-6: 4rem;      /* 64px */
+
+  /* Radii */
+  --ads-radius-sm: 0.25rem;
+  --ads-radius-md: 0.375rem;
+  --ads-radius-lg: 0.5rem;
+  --ads-radius-full: 9999px;
+
+  /* Typography */
+  --ads-font-family: 'Segoe UI', system-ui, -apple-system, Roboto,
+    'Helvetica Neue', Arial, sans-serif;
+
+  /* Fluid type scale — values straight from the mobile standard. */
+  --ads-text-xs: clamp(0.75rem, 2vw, 0.875rem);
+  --ads-text-sm: clamp(0.875rem, 2.5vw, 1rem);
+  --ads-text-base: clamp(1rem, 3vw, 1.125rem);
+  --ads-text-lg: clamp(1.125rem, 3.5vw, 1.25rem);
+  --ads-text-xl: clamp(1.25rem, 4vw, 1.5rem);
+  --ads-text-2xl: clamp(1.5rem, 5vw, 2rem);
+  --ads-text-3xl: clamp(2rem, 6vw, 2.5rem);
+
+  /* Heading scale (mobile standard's ads-h1/h2/h3 clamp values). */
+  --ads-heading-h1: clamp(1.75rem, 8vw, 3rem);
+  --ads-heading-h2: clamp(1.5rem, 6vw, 2.25rem);
+  --ads-heading-h3: clamp(1.25rem, 5vw, 1.875rem);
+
+  /* Focus ring — 2px ring offset 2px, primary blue on light surfaces
+     (5.6:1 against white; the ring is drawn on the page, not the control). */
+  --ads-focus-ring-color: var(--ads-color-primary);
+  --ads-focus-ring-width: 2px;
+  --ads-focus-ring-offset: 2px;
+
+  /* Layout */
+  --ads-navbar-height: 3.5rem;   /* 56px app bar */
+  --ads-container-max: 75rem;    /* 1200px content cap */
+
+  /* Z-index layers */
+  --ads-z-navbar: 100;
+  --ads-z-dropdown: 200;
+  --ads-z-overlay: 500;
+  --ads-z-toast: 1000;
+}
+
+/* --------------------------------------------------------------------------
+   Breakpoint scale (mobile standard) — min-width, mobile-first.
+
+     xs  0px      default (phones)
+     sm  576px    @media (min-width: 576px)
+     md  768px    @media (min-width: 768px)
+     lg  992px    @media (min-width: 992px)
+     xl  1200px   @media (min-width: 1200px)
+     xxl 1400px   @media (min-width: 1400px)
+
+   Media queries cannot read custom properties, so the px values are
+   written literally where components respond; the scale above is the
+   single source of truth for choosing them.
+   -------------------------------------------------------------------------- */
+
+/* --------------------------------------------------------------------------
+   Minimal base
+   -------------------------------------------------------------------------- */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--ads-font-family);
+  font-size: var(--ads-text-base);
+  line-height: 1.5;
+  color: var(--ads-color-on-surface);
+  background: var(--ads-color-background);
+  -webkit-font-smoothing: antialiased;
+}
+
+img,
+svg {
+  display: block;
+  max-width: 100%;
+}
+
+/* Shared focus ring for every interactive element (a11y floor).
+   Drawn on the surrounding surface, so one color works on light UI. */
+.ads-btn:focus-visible,
+.ads-navbar__brand:focus-visible,
+.ads-navbar__link:focus-visible,
+.ads-navbar__toggle:focus-visible,
+.ads-combobox__input:focus-visible,
+.ads-combobox__option:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+  outline: var(--ads-focus-ring-width) solid var(--ads-focus-ring-color);
+  outline-offset: var(--ads-focus-ring-offset);
+}
+
+/* --------------------------------------------------------------------------
+   Button — ads-btn
+   Variants: --primary --secondary --tertiary --danger --ghost --link
+   Sizes:    --xs 32 / --sm 36 / --md 44 (default) / --lg 52 / --xl 60
+   States:   --loading   Modifiers: --full
+   -------------------------------------------------------------------------- */
+
+.ads-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ads-space-1);
+  box-sizing: border-box;
+  /* 44px touch target (mobile standard) */
+  min-height: 44px;
+  min-width: 44px;
+  padding: var(--ads-space-1) var(--ads-space-3);
+  border: 1px solid transparent;
+  border-radius: var(--ads-radius-md);
+  font-family: inherit;
+  /* mobile standard: button font-size clamp(0.75rem, 3vw, 1rem) */
+  font-size: clamp(0.75rem, 3vw, 1rem);
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+  cursor: pointer;
+  background: var(--ads-color-surface);
+  color: var(--ads-color-text-primary);
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.ads-btn:disabled,
+.ads-btn[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ads-btn--primary {
+  background: var(--ads-color-primary);
+  color: var(--ads-color-on-primary);
+}
+
+.ads-btn--primary:hover:not(:disabled) {
+  background: var(--ads-color-primary-hover);
+}
+
+.ads-btn--primary:active:not(:disabled) {
+  background: var(--ads-color-primary-active);
+}
+
+.ads-btn--secondary {
+  background: var(--ads-color-surface);
+  border-color: var(--ads-color-border);
+  color: var(--ads-color-text-primary);
+}
+
+.ads-btn--secondary:hover:not(:disabled) {
+  background: var(--ads-color-surface-muted);
+  border-color: var(--ads-gray-400);
+}
+
+.ads-btn--tertiary {
+  background: transparent;
+  color: var(--ads-color-primary);
+}
+
+.ads-btn--tertiary:hover:not(:disabled) {
+  background: var(--ads-color-primary-soft);
+}
+
+.ads-btn--danger {
+  background: var(--ads-color-error);
+  color: var(--ads-color-on-primary);
+}
+
+.ads-btn--danger:hover:not(:disabled) {
+  background: var(--ads-color-error-hover);
+}
+
+.ads-btn--ghost {
+  background: transparent;
+  border-color: var(--ads-color-primary);
+  color: var(--ads-color-primary);
+}
+
+.ads-btn--ghost:hover:not(:disabled) {
+  background: var(--ads-color-primary-soft);
+}
+
+.ads-btn--link {
+  background: transparent;
+  border-color: transparent;
+  padding-inline: var(--ads-space-1);
+  color: var(--ads-color-primary);
+  /* keeps the 44px touch target while reading as a link */
+  text-decoration: none;
+}
+
+.ads-btn--link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+/* Sizes — heights 32/36/44/52/60 (component catalog) */
+.ads-btn--xs {
+  min-height: 32px;
+  padding: var(--ads-space-05) var(--ads-space-2);
+}
+
+.ads-btn--sm {
+  min-height: 36px;
+  padding: var(--ads-space-05) var(--ads-space-2);
+}
+
+.ads-btn--md {
+  min-height: 44px;
+}
+
+.ads-btn--lg {
+  min-height: 52px;
+  padding: var(--ads-space-2) var(--ads-space-4);
+}
+
+.ads-btn--xl {
+  min-height: 60px;
+  padding: var(--ads-space-2) var(--ads-space-5);
+}
+
+/* Loading — CSS-only spinner appended after the label. The label stays
+   visible and callers set aria-busy="true" (component catalog).
+   If a button renders an explicit .ads-btn__spinner element instead,
+   only that one shows — do not combine both. */
+.ads-btn--loading {
+  pointer-events: none;
+}
+
+.ads-btn--loading::after {
+  content: '';
+  flex: none;
+  width: 1em;
+  height: 1em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: var(--ads-radius-full);
+  animation: ads-spin 0.8s linear infinite;
+}
+
+.ads-btn__spinner {
+  display: none;
+  width: 1em;
+  height: 1em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: var(--ads-radius-full);
+  animation: ads-spin 0.8s linear infinite;
+}
+
+.ads-btn--loading .ads-btn__spinner {
+  display: inline-block;
+}
+
+@keyframes ads-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+.ads-btn--full {
+  width: 100%;
+}
+
+/* --------------------------------------------------------------------------
+   Typography — ads-heading (+--h1/h2/h3) and ads-text (+size/weight/color)
+   -------------------------------------------------------------------------- */
+
+.ads-heading {
+  margin: 0;
+  color: var(--ads-color-text-primary);
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.ads-heading--h1 {
+  font-size: var(--ads-heading-h1);
+}
+
+.ads-heading--h2 {
+  font-size: var(--ads-heading-h2);
+}
+
+.ads-heading--h3 {
+  font-size: var(--ads-heading-h3);
+}
+
+.ads-text {
+  margin: 0;
+  color: var(--ads-color-text-primary);
+  font-size: var(--ads-text-base);
+  line-height: 1.5;
+}
+
+.ads-text--xs {
+  font-size: var(--ads-text-xs);
+}
+
+.ads-text--sm {
+  font-size: var(--ads-text-sm);
+}
+
+.ads-text--base {
+  font-size: var(--ads-text-base);
+}
+
+.ads-text--lg {
+  font-size: var(--ads-text-lg);
+}
+
+.ads-text--xl {
+  font-size: var(--ads-text-xl);
+}
+
+/* Weights */
+.ads-text--light {
+  font-weight: 300;
+}
+
+.ads-text--regular {
+  font-weight: 400;
+}
+
+.ads-text--medium {
+  font-weight: 500;
+}
+
+.ads-text--semibold {
+  font-weight: 600;
+}
+
+.ads-text--bold {
+  font-weight: 700;
+}
+
+/* Colors — each pair is AA-checked against the surface it appears on
+   (see the contrast table in the file header). */
+.ads-text--primary {
+  color: var(--ads-color-text-primary);
+}
+
+.ads-text--secondary {
+  color: var(--ads-color-text-secondary);
+}
+
+.ads-text--muted {
+  color: var(--ads-color-text-muted);
+}
+
+.ads-text--success {
+  color: var(--ads-color-success);
+}
+
+.ads-text--warning {
+  color: var(--ads-color-warning-text);
+}
+
+.ads-text--error {
+  color: var(--ads-color-error);
+}
+
+/* --------------------------------------------------------------------------
+   Card — ads-card (+__title, __body)
+   -------------------------------------------------------------------------- */
+
+.ads-card {
+  box-sizing: border-box;
+  padding: var(--ads-space-3);
+  background: var(--ads-color-surface);
+  border: 1px solid var(--ads-color-border);
+  border-radius: var(--ads-radius-lg);
+  box-shadow: var(--ads-shadow-1);
+}
+
+.ads-card__title {
+  margin: 0 0 var(--ads-space-1);
+  font-size: var(--ads-text-lg);
+  font-weight: 600;
+  color: var(--ads-color-text-primary);
+}
+
+.ads-card__body {
+  margin: 0;
+  font-size: var(--ads-text-base);
+  color: var(--ads-color-text-secondary);
+}
+
+/* --------------------------------------------------------------------------
+   Toast — ads-toast (+--error, --success; role="alert" is set in markup)
+   Fixed bottom-center; prominent solid surfaces so feedback is unmissable.
+   -------------------------------------------------------------------------- */
+
+.ads-toast {
+  position: fixed;
+  bottom: var(--ads-space-3);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--ads-z-toast);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: var(--ads-space-2);
+  max-width: min(92vw, 40rem);
+  padding: var(--ads-space-2) var(--ads-space-3);
+  border-radius: var(--ads-radius-md);
+  box-shadow: var(--ads-shadow-2);
+  font-size: var(--ads-text-base);
+  font-weight: 600;
+}
+
+.ads-toast--error {
+  background: var(--ads-color-error);
+  color: var(--ads-color-on-primary);
+}
+
+.ads-toast--success {
+  background: var(--ads-color-success);
+  color: var(--ads-color-on-primary);
+}
+
+.ads-toast__message {
+  margin: 0;
+}
+
+.ads-toast__actions {
+  display: flex;
+  flex: none;
+  gap: var(--ads-space-1);
+  margin-left: auto;
+}
+
+/* --------------------------------------------------------------------------
+   Role badge — ads-role-badge
+   Portal roles (design §6): --admin / --contributor / --viewer
+   Sizes: --small / --large   Modifier: --outline
+   -------------------------------------------------------------------------- */
+
+.ads-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.75rem;
+  border: 1px solid transparent;
+  border-radius: var(--ads-radius-full);
+  font-size: var(--ads-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.ads-role-badge--admin {
+  background: var(--ads-color-primary);
+  color: var(--ads-color-on-primary);
+}
+
+.ads-role-badge--contributor {
+  background: var(--ads-color-info);
+  color: var(--ads-color-on-primary);
+}
+
+.ads-role-badge--viewer {
+  background: var(--ads-color-text-secondary);
+  color: var(--ads-color-on-primary);
+}
+
+.ads-role-badge--small {
+  padding: 0.0625rem 0.5rem;
+  font-size: 0.6875rem;
+}
+
+.ads-role-badge--large {
+  padding: var(--ads-space-1) var(--ads-space-3);
+  font-size: var(--ads-text-sm);
+}
+
+/* Outline variant pairs with a role color: transparent surface, colored
+   text/border (same AA-checked pair as the solid fill, inverted). */
+.ads-role-badge--outline.ads-role-badge--admin {
+  background: transparent;
+  border-color: var(--ads-color-primary);
+  color: var(--ads-color-primary);
+}
+
+.ads-role-badge--outline.ads-role-badge--contributor {
+  background: transparent;
+  border-color: var(--ads-color-info);
+  color: var(--ads-color-info);
+}
+
+.ads-role-badge--outline.ads-role-badge--viewer {
+  background: transparent;
+  border-color: var(--ads-color-text-secondary);
+  color: var(--ads-color-text-secondary);
+}
+
+/* --------------------------------------------------------------------------
+   User profile — ads-user-profile (+--compact)
+   Elements: __avatar (+--placeholder initials), __name, __email, __meta
+   -------------------------------------------------------------------------- */
+
+.ads-user-profile {
+  display: flex;
+  align-items: center;
+  gap: var(--ads-space-2);
+  min-width: 0;
+}
+
+.ads-user-profile__avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  overflow: hidden;
+  border-radius: var(--ads-radius-full);
+  background: var(--ads-color-primary);
+  color: var(--ads-color-on-primary);
+  font-size: var(--ads-text-sm);
+  font-weight: 600;
+}
+
+.ads-user-profile__avatar--placeholder {
+  /* No image: initials variant — soft primary circle, AA dark-on-light */
+  background: var(--ads-color-primary-soft);
+  color: var(--ads-color-primary-active);
+}
+
+.ads-user-profile__meta {
+  min-width: 0;
+}
+
+.ads-user-profile__name {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--ads-text-base);
+  font-weight: 600;
+  color: var(--ads-color-text-primary);
+}
+
+.ads-user-profile__email {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--ads-text-sm);
+  color: var(--ads-color-text-muted);
+}
+
+.ads-user-profile--compact .ads-user-profile__avatar {
+  width: 2rem;
+  height: 2rem;
+  font-size: var(--ads-text-xs);
+}
+
+/* --------------------------------------------------------------------------
+   Combobox — ads-combobox (ARIA 1.2 pattern: __input/__listbox/__option)
+   -------------------------------------------------------------------------- */
+
+.ads-combobox {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ads-combobox__input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: var(--ads-space-1) var(--ads-space-2);
+  border: 1px solid var(--ads-color-border);
+  border-radius: var(--ads-radius-md);
+  background: var(--ads-color-surface);
+  color: var(--ads-color-text-primary);
+  font-family: inherit;
+  /* 16px minimum on mobile — iOS Safari zooms any smaller input (mobile
+     standard). --ads-text-base clamps at 1rem as its floor, same result;
+     kept literal so the rule is obvious. */
+  font-size: 1rem;
+}
+
+.ads-combobox__input::placeholder {
+  color: var(--ads-color-text-muted);
+}
+
+.ads-combobox__input:focus-visible {
+  outline: var(--ads-focus-ring-width) solid var(--ads-focus-ring-color);
+  outline-offset: var(--ads-focus-ring-offset);
+  border-color: var(--ads-color-primary);
+}
+
+.ads-combobox__listbox {
+  position: absolute;
+  top: calc(100% + var(--ads-space-05));
+  left: 0;
+  right: 0;
+  z-index: var(--ads-z-dropdown);
+  max-height: 20rem;
+  margin: 0;
+  padding: var(--ads-space-1);
+  overflow-y: auto;
+  background: var(--ads-color-surface);
+  border: 1px solid var(--ads-color-border);
+  border-radius: var(--ads-radius-md);
+  box-shadow: var(--ads-shadow-2);
+}
+
+.ads-combobox__option {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 var(--ads-space-2);
+  border-radius: var(--ads-radius-sm);
+  color: var(--ads-color-text-primary);
+  cursor: pointer;
+}
+
+.ads-combobox__option:hover {
+  background: var(--ads-color-surface-muted);
+}
+
+/* Highlighted option: aria-activedescendant target (keyboard) — --active
+   applies the same surface as hover so keyboard and pointer agree. */
+.ads-combobox__option--active,
+.ads-combobox__option--active:hover {
+  background: var(--ads-color-primary-soft);
+  color: var(--ads-color-primary-active);
+}
+
+/* --------------------------------------------------------------------------
+   Error boundary — ads-error-boundary (full-slot error surface)
+   -------------------------------------------------------------------------- */
+
+.ads-error-boundary {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ads-space-2);
+  width: 100%;
+  min-height: 16rem;
+  padding: var(--ads-space-4);
+  text-align: center;
+  background: var(--ads-color-surface);
+  border: 1px solid var(--ads-color-border);
+  border-radius: var(--ads-radius-lg);
+}
+
+.ads-error-boundary__title {
+  margin: 0;
+  font-size: var(--ads-heading-h3);
+  font-weight: 600;
+  color: var(--ads-color-text-primary);
+}
+
+.ads-error-boundary__message {
+  margin: 0;
+  max-width: 42rem;
+  color: var(--ads-color-text-secondary);
+}
+
+.ads-error-boundary__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ads-space-2);
+  justify-content: center;
+}
+
+/* --------------------------------------------------------------------------
+   Auth overlay — ads-auth-overlay (+__content/__title/__message/__actions)
+
+   Two shapes:
+   - Standalone (default): a relative block with a min-height — what a
+     route guard renders INSTEAD of protected children.
+   - Over content: wrap blurred children in .ads-auth-protected and the
+     overlay pins over them (position: absolute, backdrop blur).
+
+   Never blur real restricted content as the security measure — the SPA
+   guard is UX only and the backend re-checks every call (design §6).
+   -------------------------------------------------------------------------- */
+
+.ads-auth-protected {
+  position: relative;
+}
+
+.ads-auth-overlay {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 14rem;
+  padding: var(--ads-space-4);
+  border-radius: var(--ads-radius-lg);
+  background: var(--ads-color-overlay-scrim);
+}
+
+.ads-auth-protected > .ads-auth-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: var(--ads-z-overlay);
+  border-radius: 0;
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+
+.ads-auth-overlay__content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--ads-space-2);
+  max-width: 28rem;
+  text-align: center;
+}
+
+.ads-auth-overlay__title {
+  margin: 0;
+  font-size: var(--ads-heading-h3);
+  font-weight: 600;
+  color: var(--ads-color-text-primary);
+}
+
+.ads-auth-overlay__message {
+  margin: 0;
+  color: var(--ads-color-text-secondary);
+}
+
+.ads-auth-overlay__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ads-space-2);
+  justify-content: center;
+}
+
+/* --------------------------------------------------------------------------
+   Navbar — ads-navbar (portal shell app bar; Task 11 wires the JS)
+   Mobile (<=767px): links hidden behind a hamburger + --open modifier.
+   Desktop (>=768px): horizontal links, toggle hidden.
+   -------------------------------------------------------------------------- */
+
+.ads-navbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--ads-z-navbar);
+  display: flex;
+  align-items: center;
+  gap: var(--ads-space-2);
+  box-sizing: border-box;
+  min-height: var(--ads-navbar-height);
+  padding: 0 var(--ads-space-2);
+  background: var(--ads-color-surface);
+  border-bottom: 1px solid var(--ads-color-border);
+}
+
+.ads-navbar__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ads-space-1);
+  min-height: 44px;
+  font-size: var(--ads-text-lg);
+  font-weight: 700;
+  color: var(--ads-color-primary);
+  text-decoration: none;
+}
+
+/* Mobile default: the link panel is hidden until .ads-navbar--open */
+.ads-navbar__links {
+  display: none;
+}
+
+.ads-navbar--open .ads-navbar__links {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ads-space-1);
+  padding: var(--ads-space-2);
+  background: var(--ads-color-surface);
+  border-bottom: 1px solid var(--ads-color-border);
+  box-shadow: var(--ads-shadow-2);
+}
+
+.ads-navbar__link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 var(--ads-space-2);
+  border-radius: var(--ads-radius-md);
+  color: var(--ads-color-text-primary);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.ads-navbar__link:hover {
+  background: var(--ads-color-surface-muted);
+}
+
+.ads-navbar__link[aria-current='page'] {
+  background: var(--ads-color-primary-soft);
+  color: var(--ads-color-primary-active);
+}
+
+.ads-navbar__user {
+  display: flex;
+  align-items: center;
+  gap: var(--ads-space-2);
+  margin-left: auto;
+  min-width: 0;
+}
+
+/* Hamburger — 44px square target, icon drawn in pure CSS (three bars),
+   so Task 11 only toggles the --open class and aria-expanded. */
+.ads-navbar__toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ads-radius-md);
+  background: transparent;
+  cursor: pointer;
+}
+
+.ads-navbar__toggle::before {
+  content: '';
+  width: 20px;
+  height: 2px;
+  background: var(--ads-color-text-primary);
+  box-shadow:
+    0 -6px 0 var(--ads-color-text-primary),
+    0 6px 0 var(--ads-color-text-primary);
+}
+
+.ads-navbar__toggle:hover {
+  background: var(--ads-color-surface-muted);
+}
+
+@media (min-width: 768px) {
+  .ads-navbar__toggle {
+    display: none;
+  }
+
+  .ads-navbar__links,
+  .ads-navbar--open .ads-navbar__links {
+    position: static;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: var(--ads-space-1);
+    padding: 0;
+    background: transparent;
+    border-bottom: 0;
+    box-shadow: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Layout — ads-container and ads-grid
+   -------------------------------------------------------------------------- */
+
+.ads-container {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  margin-inline: auto;
+  padding-inline: var(--ads-space-2);
+}
+
+@media (min-width: 992px) {
+  .ads-container {
+    padding-inline: var(--ads-space-3);
+  }
+}
+
+@media (min-width: 1200px) {
+  .ads-container {
+    max-width: var(--ads-container-max);
+  }
+}
+
+@media (min-width: 1400px) {
+  .ads-container {
+    max-width: 80rem;
+  }
+}
+
+/* Home card grid: 1 col phones / 2 cols tablets / auto-fit desktop
+   (mobile standard layoutPatterns.responsiveGrid). */
+.ads-grid {
+  display: grid;
+  gap: var(--ads-space-2);
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 576px) {
+  .ads-grid {
+    gap: var(--ads-space-3);
+  }
+}
+
+@media (min-width: 768px) {
+  .ads-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (min-width: 992px) {
+  .ads-grid {
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Skeleton — ads-skeleton (+--text, --circle) for loading placeholders
+   -------------------------------------------------------------------------- */
+
+.ads-skeleton {
+  position: relative;
+  overflow: hidden;
+  min-height: 1rem;
+  border-radius: var(--ads-radius-md);
+  background: var(--ads-color-surface-muted);
+}
+
+.ads-skeleton--text {
+  height: 1rem;
+  margin-block: var(--ads-space-05);
+}
+
+.ads-skeleton--circle {
+  border-radius: var(--ads-radius-full);
+}
+
+.ads-skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--ads-skeleton-sheen),
+    transparent
+  );
+  animation: ads-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes ads-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Utilities
+   -------------------------------------------------------------------------- */
+
+.ads-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Reduced motion — drop decorative animation; the button spinner stays
+   (it is functional feedback, and it relies on rotation, not translation).
+   -------------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .ads-skeleton::after {
+    animation: none;
+  }
+
+  .ads-btn {
+    transition: none;
+  }
+}
