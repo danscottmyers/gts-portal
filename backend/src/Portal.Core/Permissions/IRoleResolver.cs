@@ -16,5 +16,9 @@ public interface IRoleResolver
     /// <param name="userSub">Keycloak <c>sub</c> claim of the user.</param>
     /// <param name="subAppKey">Registry key of the sub-app, e.g. "weather".</param>
     /// <param name="cancellationToken">Cancels the database queries.</param>
+    /// <exception cref="ArgumentException">
+    /// When <paramref name="userSub"/> or <paramref name="subAppKey"/> is
+    /// null or whitespace — a wiring bug, rejected before any database call.
+    /// </exception>
     Task<SubAppRole?> ResolveAsync(string userSub, string subAppKey, CancellationToken cancellationToken = default);
 }

@@ -46,14 +46,29 @@ Task 4's spec review settled three deliberate divergences from design doc §6:
   classes plus the model snapshot) and must live inside a compiled assembly
   for `dotnet ef` and later `Database.Migrate()` to load them, so a loose
   SQL-files folder is not viable for the EF approach.
-- **Roles are stored as smallint (EF's enum mapping)** rather than the sketch's
+- **Roles are stored as integer (EF's enum mapping)** rather than the sketch's
   quoted strings (`'viewer'`, `'contributor'`, `'admin'`). Numeric ordering
   preserves the Viewer < Contributor < Admin hierarchy in SQL
   (`ORDER BY role DESC`); lexicographic ordering would rank `'viewer'` above
   `'admin'` and silently resolve the wrong effective role.
-- **Tables and columns use the design doc's snake_case names**
-  (`sub_applications`, `user_sub_app_roles`, `audit_log`; `user_sub`,
-  `sub_application_id`, `default_role`, `occurred_at`, …) via explicit
-  `ToTable` calls and a column-name mapping loop in `OnModelCreating`.
-  C# property names stay idiomatic PascalCase; FK and index names remain
-  EF-default.
+- **Table names match design doc §6 exactly** (`sub_applications`,
+  `user_sub_app_roles`, `audit_log`) via explicit `ToTable` calls. Column
+  names follow the sketch's snake_case style with CLR-name-derived
+  spellings (`sub_application_id`, `occurred_at`) — the sketch's shorthand
+  wrote `sub_app_id` and `timestamp`. C# property names stay idiomatic
+  PascalCase; FK and index names remain EF-default.
+
+## 2026-11-16 — `Portal.Core` references the EF Relational package at runtime
+
+The snake_case alignment above made `OnModelCreating` call relational model
+APIs (`ToTable`, `HasColumnName`), which live in
+`Microsoft.EntityFrameworkCore.Relational`. Until then Core had picked that
+assembly up only transitively through `Npgsql.EntityFrameworkCore.PostgreSQL`,
+and because that reference is `PrivateAssets="all"`, Relational never flowed
+to Core's consumers — the first InMemory test run after the change failed
+with a `FileNotFoundException` for it. The Relational package is therefore
+now a direct, version-less runtime dependency of `Portal.Core` (CPM-pinned
+8.0.34). Npgsql itself remains PrivateAssets — the design-time factory and
+the migration snapshot only, with `Portal.Api` referencing the provider
+directly. This supersedes the design-time-only posture recorded in the
+Task 3-era entry above.

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Portal.Core.Domain;
 
 namespace Portal.Core.Data;
@@ -50,13 +51,33 @@ public class PortalDbContext(DbContextOptions<PortalDbContext> options) : DbCont
         auditLogEntry.Property(a => a.ActorSub).HasMaxLength(64);
         auditLogEntry.Property(a => a.Action).HasMaxLength(64);
         auditLogEntry.Property(a => a.Target).HasMaxLength(128);
-        // Audit timestamps must be UTC: normalize on write and mark the kind
-        // on read so values survive round-trips through any provider.
+        // Audit timestamps are UTC by contract — portal code always produces
+        // Kind=Utc or Kind=Unspecified values, which are stored as-is; only
+        // Kind=Local is converted defensively. Reads are always marked as Utc.
         auditLogEntry.Property(a => a.OccurredAt)
-            .HasConversion(
-                value => value.ToUniversalTime(),
-                value => DateTime.SpecifyKind(value, DateTimeKind.Utc));
+            .HasConversion(new ValueConverter<DateTime, DateTime>(
+                value => NormalizeOnWrite(value),
+                value => MarkUtcOnRead(value)));
     }
+
+    /// <summary>
+    /// Write side of the audit-timestamp contract: values pass through
+    /// unchanged (portal code produces UTC — Kind=Utc or Kind=Unspecified);
+    /// only Kind=Local is converted to UTC rather than being re-interpreted
+    /// as unspecified local time.
+    /// </summary>
+    private static DateTime NormalizeOnWrite(DateTime value) =>
+        value.Kind switch
+        {
+            DateTimeKind.Local => value.ToUniversalTime(),
+            // Utc and Unspecified are already UTC by contract; an unnamed
+            // value (not expected to exist) passes through unchanged too.
+            _ => value,
+        };
+
+    /// <summary>Read side of the audit-timestamp contract: values are always marked UTC.</summary>
+    private static DateTime MarkUtcOnRead(DateTime value) =>
+        DateTime.SpecifyKind(value, DateTimeKind.Utc);
 
     /// <summary>Converts a PascalCase CLR property name to its snake_case column name.</summary>
     private static string ToSnakeCase(string name) =>

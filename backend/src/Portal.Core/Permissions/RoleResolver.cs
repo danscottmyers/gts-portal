@@ -15,6 +15,19 @@ public sealed class RoleResolver(PortalDbContext db) : IRoleResolver
 {
     public async Task<SubAppRole?> ResolveAsync(string userSub, string subAppKey, CancellationToken cancellationToken = default)
     {
+        // Reject wiring bugs loudly before any database call: a blank subject
+        // or key would otherwise fall through to DefaultRole (or null) and
+        // silently grant or deny access.
+        if (string.IsNullOrWhiteSpace(userSub))
+        {
+            throw new ArgumentException("The Keycloak subject of the user is required.", nameof(userSub));
+        }
+
+        if (string.IsNullOrWhiteSpace(subAppKey))
+        {
+            throw new ArgumentException("The sub-app registry key is required.", nameof(subAppKey));
+        }
+
         var subApp = await db.SubApplications
             .SingleOrDefaultAsync(s => s.Key == subAppKey, cancellationToken);
 
