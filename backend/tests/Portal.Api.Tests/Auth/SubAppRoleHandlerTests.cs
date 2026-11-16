@@ -192,6 +192,111 @@ public class SubAppRoleHandlerTests
         resolver.ResolveCalls.Should().Be(2);
     }
 
+    // -- the admin requirement (Task 7) --------------------------------------
+
+    [Fact]
+    public async Task Seed_admin_passes_the_admin_requirement_without_touching_the_database()
+    {
+        var (handler, resolver) = CreateHandler(
+            resolvedRole: null,
+            seedAdmins: "portal-admin");
+
+        var context = await EvaluateAdminAsync(
+            handler,
+            User(sub: "any-user-sub", preferredUsername: "portal-admin"),
+            routeKey: "weather");
+
+        context.HasSucceeded.Should().BeTrue();
+        resolver.ResolveCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Effective_admin_passes_the_admin_requirement()
+    {
+        // Arrange — not a seed admin, but the resolver says Admin on the
+        // sub-app named by the route value.
+        var (handler, resolver) = CreateHandler(resolvedRole: SubAppRole.Admin);
+
+        var context = await EvaluateAdminAsync(
+            handler, User(sub: "user-1"), routeKey: "weather");
+
+        context.HasSucceeded.Should().BeTrue();
+        resolver.ResolveCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Contributor_fails_the_admin_requirement()
+    {
+        var (handler, _) = CreateHandler(resolvedRole: SubAppRole.Contributor);
+
+        var context = await EvaluateAdminAsync(
+            handler, User(sub: "user-1"), routeKey: "weather");
+
+        context.HasSucceeded.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task No_access_fails_the_admin_requirement()
+    {
+        var (handler, resolver) = CreateHandler(resolvedRole: null);
+
+        var context = await EvaluateAdminAsync(
+            handler, User(sub: "user-1"), routeKey: "weather");
+
+        context.HasSucceeded.Should().BeFalse();
+        resolver.ResolveCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Missing_route_value_fails_closed()
+    {
+        // Arrange — the requirement reads the sub-app key from the route
+        // values; a route that does not carry it (a wiring bug) must deny
+        // quietly, never resolve against a null key.
+        var (handler, resolver) = CreateHandler(resolvedRole: SubAppRole.Admin);
+
+        var context = await EvaluateAdminAsync(
+            handler, User(sub: "user-1"), routeKey: null);
+
+        context.HasSucceeded.Should().BeFalse();
+        resolver.ResolveCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Admin_requirement_shares_the_per_request_memo_with_the_role_requirement()
+    {
+        // Arrange — one request evaluates the same (user, sub-app) through
+        // the role policy first and the admin policy second: the memoization
+        // machinery is shared, so the database is hit exactly once. The
+        // route value is planted on the SHARED context (the admin
+        // requirement reads the key from the route at policy time).
+        var (handler, resolver) = CreateHandler(resolvedRole: SubAppRole.Admin);
+        var http = new DefaultHttpContext();
+        http.User = User(sub: "user-1");
+        http.Request.RouteValues[SubAppAdminRequirement.DefaultRouteValueName] = "weather";
+
+        var roleOutcome = await EvaluateAsync(handler, http, "weather", SubAppRole.Viewer);
+        var adminOutcome = await EvaluateAdminAsync(handler, http);
+
+        roleOutcome.HasSucceeded.Should().BeTrue();
+        adminOutcome.HasSucceeded.Should().BeTrue();
+        resolver.ResolveCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Blank_sub_claim_fails_the_admin_requirement()
+    {
+        var (handler, resolver) = CreateHandler(resolvedRole: SubAppRole.Admin);
+
+        var context = await EvaluateAdminAsync(
+            handler,
+            User(sub: null, preferredUsername: "not-listed"),
+            routeKey: "weather");
+
+        context.HasSucceeded.Should().BeFalse();
+        resolver.ResolveCalls.Should().Be(0);
+    }
+
     private static (SubAppRoleHandler Handler, FakeRoleResolver Resolver) CreateHandler(
         SubAppRole? resolvedRole = null,
         string? seedAdmins = null)
@@ -240,6 +345,36 @@ public class SubAppRoleHandlerTests
         SubAppRole minimumRole)
     {
         var requirement = new SubAppRoleRequirement(subAppKey, minimumRole);
+        var context = new AuthorizationHandlerContext([requirement], http.User, http);
+        await handler.HandleAsync(context);
+        return context;
+    }
+
+    /// <summary>
+    /// Evaluates the admin requirement (Task 7): <paramref name="routeKey"/>
+    /// plants the route value the requirement reads the sub-app key from
+    /// (null simulates a route without it).
+    /// </summary>
+    private static Task<AuthorizationHandlerContext> EvaluateAdminAsync(
+        SubAppRoleHandler handler,
+        ClaimsPrincipal user,
+        string? routeKey)
+    {
+        var http = new DefaultHttpContext();
+        http.User = user;
+        if (routeKey is not null)
+        {
+            http.Request.RouteValues[SubAppAdminRequirement.DefaultRouteValueName] = routeKey;
+        }
+
+        return EvaluateAdminAsync(handler, http);
+    }
+
+    private static async Task<AuthorizationHandlerContext> EvaluateAdminAsync(
+        SubAppRoleHandler handler,
+        HttpContext http)
+    {
+        var requirement = new SubAppAdminRequirement();
         var context = new AuthorizationHandlerContext([requirement], http.User, http);
         await handler.HandleAsync(context);
         return context;
@@ -296,5 +431,28 @@ public class SubAppRoleRequirementTests
 
         var blankKey = () => new RequireSubAppRoleAttribute(" ", SubAppRole.Viewer);
         blankKey.Should().Throw<ArgumentException>();
+    }
+}
+
+/// <summary>
+/// The admin requirement (Task 7): the route-value name defaults to
+/// <c>key</c> — the segment every roles-management route names its sub-app
+/// parameter with — and rejects a blank override at construction, the same
+/// loud-guard posture as the role requirement.
+/// </summary>
+public class SubAppAdminRequirementTests
+{
+    [Fact]
+    public void Requirement_defaults_to_the_key_route_value()
+    {
+        var requirement = new SubAppAdminRequirement();
+        requirement.SubAppKeyRouteValue.Should().Be("key");
+    }
+
+    [Fact]
+    public void Requirement_rejects_a_blank_route_value_name()
+    {
+        var blank = () => new SubAppAdminRequirement("   ");
+        blank.Should().Throw<ArgumentException>();
     }
 }

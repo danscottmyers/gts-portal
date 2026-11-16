@@ -2,11 +2,13 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using Portal.Api;
 using Portal.Api.Auth;
 using Portal.Api.Endpoints;
 using Portal.Api.Middleware;
 using Portal.Core.Data;
 using Portal.Core.Permissions;
+using Portal.Core.Time;
 using Portal.Modules.Weather;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -22,6 +24,17 @@ builder.Services.AddDbContext<PortalDbContext>(options =>
 builder.Services.AddScoped<IRoleResolver, RoleResolver>();
 builder.Services.AddSingleton<SeedAdminMatcher>();
 builder.Services.AddScoped<IAuthorizationHandler, SubAppRoleHandler>();
+
+// The app-wide clock (design.md §9: server-side time only, never the
+// device's). The abstraction lives in Portal.Core (moved there in Task 7 so
+// the portal's audit timestamps share the weather module's seam); the
+// composition root registers it because more than one layer now consumes it.
+builder.Services.AddSingleton<IClock>(SystemClock.Instance);
+
+// The registry seed (design.md §5): the sub_applications table is the
+// source of truth and SubAppRegistry is its initial content, applied
+// insert-if-missing at every host start.
+builder.Services.AddHostedService<RegistrySeedHostedService>();
 
 // The weather module owns everything NWS-shaped (design.md §5/§7): options
 // with fail-fast validation, the typed upstream clients with their resilience
@@ -99,6 +112,10 @@ app.UseAuthorization();
 // First protected endpoint (Task 6): the caller's identity and effective
 // roles — the SPA Home screen's bootstrap data.
 app.MapMeEndpoints();
+
+// The sub-app registry (Task 7): the Home listing and the portal-admin role
+// management endpoints, both answered in the envelope.
+app.MapSubAppsEndpoints();
 
 // Weather sub-app (Task 9): the today report and the location search, both
 // gated by the per-sub-app role policy and answered in the envelope.

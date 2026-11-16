@@ -1,5 +1,5 @@
 using System.Globalization;
-using Portal.Modules.Weather.Time;
+using Portal.Core.Time;
 
 namespace Portal.Modules.Weather.Tests;
 

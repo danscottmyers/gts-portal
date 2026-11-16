@@ -13,9 +13,9 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Portal.Api.Tests.Auth;
 using Portal.Core.Data;
 using Portal.Core.Domain;
+using Portal.Core.Time;
 using Portal.Modules.Weather;
 using Portal.Modules.Weather.Nws;
-using Portal.Modules.Weather.Time;
 
 namespace Portal.Api.Tests.Integration;
 
@@ -137,26 +137,22 @@ public sealed class WeatherPortalApiFactory : PortalApiTestFactory
     /// <summary>Seeds the weather registry row once per factory instance.
     /// Called explicitly — these factories are constructed per test, not
     /// shared as class fixtures, because the suites script handler and clock
-    /// state per scenario.</summary>
+    /// state per scenario. Idempotent by key: Program's registry-seed
+    /// hosted service runs at host start (during the Services access here)
+    /// and may already have inserted an ENABLED weather row, so this method
+    /// aligns the row to the factory's constructor intent instead of
+    /// skipping when it exists.</summary>
     public async Task InitializeAsync()
     {
         await using var scope = Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<PortalDbContext>();
 
-        if (await db.SubApplications.AnyAsync(app => app.Key == "weather"))
-        {
-            return;
-        }
-
-        db.SubApplications.Add(new SubApplication
-        {
-            Id = 1,
-            Key = "weather",
-            Name = "Weather",
-            Route = "/weather",
-            DefaultRole = SubAppRole.Viewer,
-            Enabled = _weatherEnabled,
-        });
-        await db.SaveChangesAsync();
+        await SubAppTestSeed.EnsureSubAppAsync(
+            db,
+            key: "weather",
+            name: "Weather",
+            route: "/weather",
+            defaultRole: SubAppRole.Viewer,
+            enabled: _weatherEnabled);
     }
 }

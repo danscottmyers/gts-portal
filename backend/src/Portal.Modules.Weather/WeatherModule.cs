@@ -1,7 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Portal.Modules.Weather.Nws;
-using Portal.Modules.Weather.Time;
 
 namespace Portal.Modules.Weather;
 
@@ -10,8 +9,10 @@ namespace Portal.Modules.Weather;
 /// <c>Add{X}Module()</c>; the host maps the endpoints but knows nothing about
 /// NWS internals). Registers the options (bound from the
 /// <see cref="WeatherOptions.SectionName"/> section and validated at host
-/// start — a missing <c>Weather:NwsUserAgent</c> fails the boot), the clock,
-/// the cache and the two typed HttpClients with their resilience chains.
+/// start — a missing <c>Weather:NwsUserAgent</c> fails the boot), the cache
+/// and the two typed HttpClients with their resilience chains. The clock is
+/// NOT registered here: <c>IClock</c> moved to Portal.Core (Task 7) as the
+/// app-wide abstraction and is registered by the composition root.
 /// </summary>
 public static class WeatherModule
 {
@@ -24,7 +25,6 @@ public static class WeatherModule
             .ValidateOnStart();
 
         services.AddMemoryCache();
-        services.AddSingleton<IClock>(SystemClock.Instance);
         services.AddScoped<WeatherService>();
 
         services.AddHttpClient<NwsClient>(NwsClient.HttpClientName)

@@ -77,7 +77,13 @@ public sealed class RoleResolver(PortalDbContext db) : IRoleResolver
 
             var role = explicitRole ?? subApp.DefaultRole;
 
-            if (role is { } granted)
+            // The None filter lives HERE — the single choke point every
+            // consumer (GET /api/v1/me, GET /api/v1/subapps) shares. A stored
+            // SubAppRole.None row is bad seed data: it wins over the
+            // sub-app's default (the same precedence ResolveAsync applies,
+            // whose callers treat None as deny) and must never surface as a
+            // role, so the sub-app is omitted entirely.
+            if (role is { } granted && granted != SubAppRole.None)
             {
                 effective[subApp.Key] = granted;
             }

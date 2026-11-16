@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Portal.Core.Data;
 using Portal.Core.Domain;
 
@@ -29,10 +30,24 @@ public abstract class PortalApiTestFactory : WebApplicationFactory<Program>
 /// Program's Postgres-backed DbContext registration stays untouched: the
 /// database is configured but never connected, because the 401 challenge
 /// path never resolves the DbContext. That property is part of what the
-/// challenge tests prove.
+/// challenge tests prove — and it is why Program's registry-seed hosted
+/// service (Task 7) is REMOVED here: the seeder legitimately resolves the
+/// DbContext at host start, which would both blur the property above and,
+/// on a machine with a real local Postgres running, write seed rows into
+/// it during the test run. The authenticated factories keep it.
 /// </summary>
 public sealed class AnonymousPortalApiFactory : PortalApiTestFactory
 {
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        base.ConfigureWebHost(builder);
+
+        builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IHostedService>();
+            services.RemoveAll<IHostedLifecycleService>();
+        });
+    }
 }
 
 /// <summary>
@@ -91,65 +106,28 @@ public sealed class AuthenticatedPortalApiFactory : PortalApiTestFactory, IAsync
         await using var scope = Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<PortalDbContext>();
 
-        if (await db.SubApplications.AnyAsync(app => app.Key == WeatherKey))
-        {
-            return;
-        }
+        // Idempotent BY KEY — not "weather exists → skip everything":
+        // Program's registry-seed hosted service runs at host start (during
+        // the Services access above) and may already have inserted weather,
+        // so a suite-level early return would silently drop the rest of the
+        // fixture. Each row is ensured individually.
+        await SubAppTestSeed.EnsureSubAppAsync(
+            db, WeatherKey, "Weather", "/weather", SubAppRole.Viewer, enabled: true);
+        var reports = await SubAppTestSeed.EnsureSubAppAsync(
+            db, ReportsKey, "Reports", "/reports", null, enabled: true);
+        await SubAppTestSeed.EnsureSubAppAsync(
+            db, "legacy", "Legacy", "/legacy", SubAppRole.Viewer, enabled: false);
+        var broken = await SubAppTestSeed.EnsureSubAppAsync(
+            db, "broken", "Broken", "/broken", null, enabled: true);
 
-        // Explicit ids so the role row's foreign key is correct without a
-        // second save (InMemory assigns generated ids only at SaveChanges).
-        var weather = new SubApplication
-        {
-            Id = 1,
-            Key = WeatherKey,
-            Name = "Weather",
-            Route = "/weather",
-            DefaultRole = SubAppRole.Viewer,
-            Enabled = true,
-        };
-        var reports = new SubApplication
-        {
-            Id = 2,
-            Key = ReportsKey,
-            Name = "Reports",
-            Route = "/reports",
-            DefaultRole = null,
-            Enabled = true,
-        };
-        var legacy = new SubApplication
-        {
-            Id = 3,
-            Key = "legacy",
-            Name = "Legacy",
-            Route = "/legacy",
-            DefaultRole = SubAppRole.Viewer,
-            Enabled = false,
-        };
+        // Explicit ids are no longer pinned: the grant rows take their
+        // foreign key from the resolved entity, whatever id the store
+        // assigned (the hosted seeder may have inserted weather first).
+        await SubAppTestSeed.EnsureRoleAsync(db, "explicit-admin", reports, SubAppRole.Admin);
+
         // Enabled with no default: nobody gets in unless granted — used to
         // prove a stored SubAppRole.None row never surfaces as "none".
-        var broken = new SubApplication
-        {
-            Id = 4,
-            Key = "broken",
-            Name = "Broken",
-            Route = "/broken",
-            DefaultRole = null,
-            Enabled = true,
-        };
-        db.SubApplications.AddRange(weather, reports, legacy, broken);
-        db.UserSubAppRoles.Add(new UserSubAppRole
-        {
-            UserSub = "explicit-admin",
-            SubApplicationId = reports.Id,
-            Role = SubAppRole.Admin,
-        });
-        db.UserSubAppRoles.Add(new UserSubAppRole
-        {
-            UserSub = "none-holder",
-            SubApplicationId = broken.Id,
-            Role = SubAppRole.None,
-        });
-        await db.SaveChangesAsync();
+        await SubAppTestSeed.EnsureRoleAsync(db, "none-holder", broken, SubAppRole.None);
     }
 
     // Explicit interface implementation: WebApplicationFactory already

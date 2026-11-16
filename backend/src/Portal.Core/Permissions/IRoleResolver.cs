@@ -26,9 +26,13 @@ public interface IRoleResolver
     /// Returns the user's effective role on every enabled sub-app they have
     /// ANY access to — explicit grants first, each sub-app's default role
     /// otherwise (design.md §6). Sub-apps that are missing, disabled, or
-    /// grant the user nothing are omitted. This is the Home-screen bootstrap
-    /// query behind <c>GET /api/v1/me</c>. Iteration order of the result is
-    /// not specified; consumers sort if presentation requires it.
+    /// grant the user nothing are omitted, and a stored
+    /// <see cref="SubAppRole.None"/> row is treated as no access (the single
+    /// None-filter choke point: neither <c>GET /api/v1/me</c> nor
+    /// <c>GET /api/v1/subapps</c> can ever surface it). This is the
+    /// Home-screen bootstrap query behind <c>GET /api/v1/me</c>. Iteration
+    /// order of the result is not specified; consumers sort if presentation
+    /// requires it.
     /// </summary>
     /// <param name="userSub">Keycloak <c>sub</c> claim of the user.</param>
     /// <param name="cancellationToken">Cancels the database queries.</param>

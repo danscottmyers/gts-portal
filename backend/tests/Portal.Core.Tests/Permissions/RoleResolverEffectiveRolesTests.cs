@@ -164,6 +164,27 @@ public class RoleResolverEffectiveRolesTests
     }
 
     [Fact]
+    public async Task Stored_none_rows_omit_the_sub_app_from_the_effective_map()
+    {
+        // Arrange — a stored SubAppRole.None row is bad seed data that must
+        // never surface as a role. This resolver method is the SINGLE filter
+        // choke point (Task 7): an explicit None row wins over the sub-app's
+        // default (the same precedence ResolveAsync applies), and the result
+        // is the app being OMITTED — not serialized as "none" and not
+        // silently falling back to the default role.
+        var weather = SubApp("weather", defaultRole: SubAppRole.Viewer);
+        using var db = CreateContext(weather, Role("user-1", weather.Id, SubAppRole.None));
+        var resolver = new RoleResolver(db);
+
+        // Act
+        var roles = await resolver.GetEffectiveRolesAsync("user-1");
+
+        // Assert
+        roles.Should().BeEmpty(
+            "the explicit None row wins over the default and must omit the sub-app entirely");
+    }
+
+    [Fact]
     public async Task Blank_user_sub_throws_before_any_database_call()
     {
         // Arrange — same wiring-bug guard as ResolveAsync.

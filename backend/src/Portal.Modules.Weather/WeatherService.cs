@@ -3,7 +3,7 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Portal.Modules.Weather.Nws;
-using Portal.Modules.Weather.Time;
+using Portal.Core.Time;
 using Portal.Modules.Weather.TodayReport;
 
 namespace Portal.Modules.Weather;

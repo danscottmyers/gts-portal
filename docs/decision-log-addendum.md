@@ -199,6 +199,110 @@ from any other source stays an unexpected exception and becomes the safe 500.
   cover every endpoint's 403 path); `OnForbidden` is pinned at the unit
   level through the real `ForbiddenContext`.
 
+## 2026-11-16 — Sub-app registry, role-admin endpoints and the clock move (Task 7)
+
+- **`IClock` moved to `Portal.Core` (the task's "cleanest" option).** The
+  weather module's `Portal.Modules.Weather.Time.IClock`/`SystemClock` moved
+  to `Portal.Core.Time` so the portal's audit timestamps share the module's
+  clock abstraction — one seam repo-wide; the module's files and tests
+  re-target the namespace only. Registration moved from `AddWeatherModule`
+  to the composition root (`Program`), alongside the other app-wide services
+  (`IRoleResolver`, `SeedAdminMatcher`): the clock is no longer
+  module-owned, because more than one layer now consumes it. The module
+  stays self-sufficient for everything NWS-shaped; its unit tests construct
+  their fakes directly and are unaffected, and the test factories'
+  `RemoveAll<IClock>()` swap still lands on the one registration.
+- **Registry seeding: a hosted service, seed-only, tolerant of an unusable
+  database.** `RegistrySeedHostedService` (host) calls
+  `DbInitializer.SeedAsync` (Core) at startup: insert-if-missing keyed by
+  sub-app key, never updating an existing row (the database is the source of
+  truth once populated — an operator may have disabled or renamed a sub-app,
+  and a restart must not undo that), and no write at all when nothing is
+  missing. `Database.Migrate()` is deliberately NOT called yet: migrations
+  are not applied in the local loop, and the migrate-then-seed wiring
+  belongs to the Docker-gated pass (Task 14 window). A seeding failure is
+  logged at Error and startup CONTINUES — `dotnet run` without Postgres must
+  still boot far enough to answer the 401 challenge (the smoke contract),
+  and the request path answers database errors through the global error
+  middleware's 500 envelope. Seeding on an unmigrated database fails the
+  same way and is equally non-fatal.
+- **The admin gate is one handler and a route-value-key requirement.**
+  `RequireSubAppAdmin()` builds a policy carrying the new
+  `SubAppAdminRequirement` (route-value name defaults to `key`, the segment
+  every roles-management route binds). `SubAppRoleHandler` now implements
+  `IAuthorizationHandler` directly and dispatches by requirement type: the
+  framework's generic `AuthorizationHandler<T>` base parameterizes exactly
+  ONE requirement kind (its two-generic form pairs requirements together,
+  which is not what is needed), and a second handler class would duplicate
+  the seed-admin short-circuit and the memoization flow for them to drift.
+  The admin path is the shared evaluation flow with the minimum pinned at
+  Admin and the sub-app key read from `HttpContext.Request.RouteValues` at
+  policy time; a missing or blank route value fails CLOSED with no database
+  call. `RequireSubAppRole` and its semantics are untouched, and the
+  per-request memo is shared, so one request evaluating both policies for
+  the same (user, sub-app) resolves once.
+- **`GET /api/v1/subapps` shape pinned:** `{ isPortalAdmin,
+  subApps: [{ key, name, icon, route, myRole }] }`, ordered by key (ordinal).
+  Regular users get the enabled sub-apps they hold ANY effective role on;
+  portal admins get EVERY enabled sub-app with `isPortalAdmin: true` — and
+  their `myRole` stays the REAL resolved effective role, which may be null
+  when they hold no grant and the app defines no default. That asymmetry is
+  the designed behavior (Task 6 re-review side item): the synthetic
+  config-declared grant exists only at policy time and is invisible in
+  `myRole`, so the response carries `isPortalAdmin` for the SPA's Home
+  filter (`myRole != null || isPortalAdmin`) and the Task 13 admin screen.
+  Disabled sub-apps are hidden from everyone, seed admin included.
+- **Side item 1 (Task 6 re-review): the `SubAppRole.None` filter moved into
+  `IRoleResolver.GetEffectiveRolesAsync`** — the single choke point.
+  `/me`'s endpoint-level filter is removed and `/subapps` inherits the
+  behavior. Semantics pinned: an explicit None row WINS over the sub-app's
+  default (the same precedence `ResolveAsync` applies, whose callers treat
+  None as deny) and the sub-app is OMITTED — never serialized as "none" and
+  never silently re-granted through the default. `/me`'s wire behavior is
+  unchanged; the new Portal.Core test pins the resolver contract directly.
+- **PUT/DELETE contracts pinned.** PUT validates first (both offending
+  fields reported at once: `userSub` required, `role` one of
+  viewer|contributor|admin — parsed case-insensitively, always emitted
+  lowercase), then resolves the key: unknown key → 404 `SUB_APP_NOT_FOUND`.
+  The response is the upserted assignment `{ userSub, role }` (the Task 13
+  screen's round-trip data). Every successful PUT writes one `audit_log`
+  row — action `role.granted`, target `key:userSub`, detail
+  `{"role":"..."}` — for creates AND updates alike (the new state IS the
+  grant; the design's optional "previous role" context was left out because
+  the task pinned the detail shape). DELETE removes the row and writes
+  `role.revoked` with the removed role in detail; revoking an ALREADY-absent
+  grant is an idempotent success whose envelope carries `data: null` and
+  writes NO audit row — `audit_log` records changes, not no-ops, and a false
+  "revoked" row for someone who never held the role would corrupt the trail.
+  Policy 403s write nothing (the endpoint never runs); design §9's "all role
+  changes audited regardless of outcome" is read as "every actual role
+  change", and the audit actor is always the CALLING admin, never the target
+  user.
+- **The roles LISTING also filters stored None rows** (`role != None` in the
+  query): the wire role vocabulary has no "none", and the Role Admin screen
+  grants only the three real roles. Bad seed data stays invisible there
+  until the row is fixed at the database.
+- **The audit actor falls back through the identity chain.** `actor_sub` is
+  the caller's `sub`; a seed admin matched by `preferred_username` may carry
+  no sub claim at all, so the actor falls back to the username — the audit
+  row must capture the acting admin, and for that shape the username IS
+  their identifier.
+- **Test factories coexist with the hosted seeder.** Program's seeder runs
+  at WAF host start — BEFORE a factory's own seeding — so factory fixtures
+  are now ensured BY KEY (`SubAppTestSeed.EnsureSubAppAsync` /
+  `EnsureRoleAsync`: add if missing, align the row otherwise, grants
+  deduplicated) instead of early-returning when weather exists; the old
+  suite-level early return would have silently dropped the rest of the
+  fixture behind a hosted-seeded weather row. The disabled-weather fixture
+  therefore ALIGNS the row's `Enabled` flag to its constructor intent rather
+  than skipping. The ANONYMOUS factory removes the hosted service entirely:
+  the challenge-path property it protects ("the DbContext is configured but
+  never connected") concerns the request path, and letting the seeder run
+  would both blur that property and write seed rows into a real local
+  Postgres when one happens to be listening on 5432. A fresh
+  `RegistrySeedHostedServiceTests` case pins end-to-end seeding with no
+  fixture help at all.
+
 ## 2026-11-16 — Weather today-window logic and NWS client (Task 8)
 
 Consequential choices locked in with `Portal.Modules.Weather`'s selector,

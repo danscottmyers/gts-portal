@@ -13,10 +13,11 @@ namespace Portal.Api.Endpoints;
 /// Roles come from the portal DB for ENABLED sub-apps the user holds ANY
 /// effective role on — default-role access included, so a fresh Keycloak
 /// user still sees the sub-apps granted to everyone. Stored
-/// <see cref="SubAppRole.None"/> rows are bad seed data and filtered, never
-/// serialized as "none". <c>isPortalAdmin</c> surfaces the synthetic
-/// config-declared grant (<see cref="SeedAdminMatcher"/>) — it exists only
-/// at policy time, so /me is where the SPA learns about it.
+/// <see cref="SubAppRole.None"/> rows are bad seed data and are already
+/// filtered by the resolver (the single choke point), never serialized as
+/// "none". <c>isPortalAdmin</c> surfaces the synthetic config-declared grant
+/// (<see cref="SeedAdminMatcher"/>) — it exists only at policy time, so /me
+/// is where the SPA learns about it.
 /// </summary>
 public static class MeEndpoints
 {
@@ -47,18 +48,11 @@ public static class MeEndpoints
                 preferredUsername,
                 seedAdminMatcher.IsSeedAdmin(sub, preferredUsername),
                 [.. effectiveRoles
-                    .Where(role => role.Value != SubAppRole.None)
                     .OrderBy(role => role.Key, StringComparer.Ordinal)
-                    .Select(role => new MeSubAppRole(role.Key, RoleWireName(role.Value)))]);
+                    .Select(role => new MeSubAppRole(role.Key, RoleWireNames.ToWireName(role.Value)))]);
 
             return Results.Extensions.OkEnvelope(response);
         }).RequireAuthorization();
-
-    /// <summary>
-    /// The wire vocabulary for roles is lowercase ("viewer" | "contributor" |
-    /// "admin"), matching design.md §6 and the database rows' names.
-    /// </summary>
-    private static string RoleWireName(SubAppRole role) => role.ToString().ToLowerInvariant();
 }
 
 /// <summary>Response body of <c>GET /api/v1/me</c> (serialized camelCase).</summary>
