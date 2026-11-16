@@ -2,6 +2,9 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <!-- OnModelCreating configures relational metadata (ToTable, column
+         names), so the relational package is a runtime dependency. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
     <!-- Design-time only (IDesignTimeDbContextFactory lives here from Task 4):
          available inside Core but not leaked to Core's consumers. -->
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" PrivateAssets="all" />

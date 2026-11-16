@@ -36,3 +36,24 @@ DI container. To let the factory call `UseNpgsql`,
 factory, migrations) but does not leak to Core's consumers — `Portal.Api`
 continues to reference the provider directly, as the host owns the runtime
 connection configuration.
+
+## 2026-11-16 — Schema naming and migration placement (Task 4)
+
+Task 4's spec review settled three deliberate divergences from design doc §6:
+
+- **Migrations live in `src/Portal.Core/Migrations/`**, not the design doc's
+  repo-root `db/migrations/`. EF Core migrations are compiled C# (migration
+  classes plus the model snapshot) and must live inside a compiled assembly
+  for `dotnet ef` and later `Database.Migrate()` to load them, so a loose
+  SQL-files folder is not viable for the EF approach.
+- **Roles are stored as smallint (EF's enum mapping)** rather than the sketch's
+  quoted strings (`'viewer'`, `'contributor'`, `'admin'`). Numeric ordering
+  preserves the Viewer < Contributor < Admin hierarchy in SQL
+  (`ORDER BY role DESC`); lexicographic ordering would rank `'viewer'` above
+  `'admin'` and silently resolve the wrong effective role.
+- **Tables and columns use the design doc's snake_case names**
+  (`sub_applications`, `user_sub_app_roles`, `audit_log`; `user_sub`,
+  `sub_application_id`, `default_role`, `occurred_at`, …) via explicit
+  `ToTable` calls and a column-name mapping loop in `OnModelCreating`.
+  C# property names stay idiomatic PascalCase; FK and index names remain
+  EF-default.
