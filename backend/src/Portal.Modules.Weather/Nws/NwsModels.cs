@@ -79,8 +79,11 @@ public sealed class NwsPeriodDto
     [JsonPropertyName("isDaytime")]
     public bool IsDaytime { get; init; }
 
+    /// <summary>Nullable at the wire: a period without a temperature is a
+    /// contract violation the parser rejects loudly (a silently-0°F value
+    /// could otherwise win the high/low aggregation and reach the hero block).</summary>
     [JsonPropertyName("temperature")]
-    public int Temperature { get; init; }
+    public int? Temperature { get; init; }
 
     [JsonPropertyName("temperatureUnit")]
     public string? TemperatureUnit { get; init; }

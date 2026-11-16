@@ -140,17 +140,17 @@ public sealed class NwsClient
         };
     }
 
-    /// <summary>The hourly period covering "now": the first period that has
-    /// started (or starts within the grace window). Feed order is ascending,
-    /// so this is the earliest period on the displayed day; when the day's
-    /// first period lies further ahead than the grace window — the late-night
-    /// tomorrow case — the first period is shown regardless, because "no
-    /// conditions yet" is not a state the UI models.</summary>
+    /// <summary>The hourly period covering "now": the LATEST period that has
+    /// started (or starts within the grace window) — for an ascending feed
+    /// that is the one whose [start, end) spans now. When no period qualifies
+    /// — the late-night tomorrow case, where the day's first period lies more
+    /// than the grace window ahead — the first period is shown regardless,
+    /// because "no conditions yet" is not a state the UI models.</summary>
     private static NwsForecastPeriod SelectCurrentPeriod(
         IReadOnlyList<NwsForecastPeriod> periods, DateTime now)
     {
         var horizon = new DateTimeOffset(now, TimeSpan.Zero).Add(CurrentPeriodGrace);
-        return periods.FirstOrDefault(p => p.StartTime <= horizon) ?? periods[0];
+        return periods.LastOrDefault(p => p.StartTime <= horizon) ?? periods[0];
     }
 
     /// <summary>First 12h period overlapping the displayed local day whose
@@ -239,11 +239,17 @@ public sealed class NwsClient
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
 
         // NWS policy: identify on EVERY request — stamped here rather than on
-        // handler defaults so a shared HttpClient cannot lose it.
-        if (!string.IsNullOrWhiteSpace(_options.UserAgent))
+        // handler defaults so a shared HttpClient cannot lose it. An unset
+        // value is a configuration error and fails loudly at first use: a
+        // silent skip would send unidentified traffic until NWS starts
+        // rejecting it.
+        if (string.IsNullOrWhiteSpace(_options.UserAgent))
         {
-            request.Headers.UserAgent.ParseAdd(_options.UserAgent);
+            throw new InvalidOperationException(
+                $"Weather:{nameof(WeatherOptions.UserAgent)} is not configured — the NWS API requires an identifying User-Agent.");
         }
+
+        request.Headers.UserAgent.ParseAdd(_options.UserAgent);
 
         // Per-request budget from options; links the caller's cancellation so
         // an aborted request stops immediately. The budget covers the whole
@@ -340,19 +346,41 @@ public sealed class NwsClient
             .ToList();
     }
 
-    private static NwsForecastPeriod ToPeriod(NwsPeriodDto dto) => new()
+    private static NwsForecastPeriod ToPeriod(NwsPeriodDto dto)
     {
-        Number = dto.Number,
-        Name = dto.Name ?? string.Empty,
-        StartTime = ParseInstant(dto.StartTime, "startTime"),
-        EndTime = ParseInstant(dto.EndTime, "endTime"),
-        IsDaytime = dto.IsDaytime,
-        TemperatureF = dto.Temperature,
-        ProbabilityOfPrecipitation = dto.ProbabilityOfPrecipitation?.Value,
-        ShortForecast = dto.ShortForecast,
-        DetailedForecast = dto.DetailedForecast,
-        Icon = dto.Icon,
-    };
+        // Loud contract violations: a missing temperature (silently 0°F) or a
+        // non-Fahrenheit unit (silently reported as °F) would corrupt the
+        // report's high/low and hero block — surfaced, not swallowed.
+        var temperatureF = dto.Temperature
+            ?? throw new InvalidOperationException("NWS forecast period is missing 'temperature'.");
+        TemperatureUnitCheck(dto.TemperatureUnit);
+
+        return new NwsForecastPeriod
+        {
+            Number = dto.Number,
+            Name = dto.Name ?? string.Empty,
+            StartTime = ParseInstant(dto.StartTime, "startTime"),
+            EndTime = ParseInstant(dto.EndTime, "endTime"),
+            IsDaytime = dto.IsDaytime,
+            TemperatureF = temperatureF,
+            ProbabilityOfPrecipitation = dto.ProbabilityOfPrecipitation?.Value,
+            ShortForecast = dto.ShortForecast,
+            DetailedForecast = dto.DetailedForecast,
+            Icon = dto.Icon,
+        };
+    }
+
+    /// <summary>Validates the period's temperature unit; the report models
+    /// temperatures in °F only, and NWS's default unit is "F".</summary>
+    private static void TemperatureUnitCheck(string? unit)
+    {
+        if (string.IsNullOrWhiteSpace(unit) ||
+            !string.Equals(unit.Trim(), "F", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"NWS forecast period uses temperature unit '{unit ?? "null"}' — this client models °F only.");
+        }
+    }
 
     /// <summary>Parses an NWS ISO 8601 instant carrying its UTC offset. The
     /// offset is load-bearing (the today-window selector reads it per period),
@@ -405,9 +433,10 @@ public static class NwsResilience
         .AddTransientHttpErrorPolicy(policy => policy.CircuitBreakerAsync(
             handledEventsAllowedBeforeBreaking: CircuitBreakerThreshold,
             durationOfBreak: CircuitBreakerDuration))
-        // WaitAndRetryAsync (not RetryAsync): the result-based v7 RetryAsync
-        // overloads carry no explicit sleep provider, and the default is not
-        // zero — the delay must be policy, not an accident.
+        // WaitAndRetryAsync (not RetryAsync): Polly 7's result-based
+        // RetryAsync overloads carry no explicit sleep provider (they retry
+        // immediately by default). Stating the zero delay here keeps the
+        // policy self-documenting instead of implied by an omitted provider.
         .AddTransientHttpErrorPolicy(policy => policy.WaitAndRetryAsync(
             retryCount: MaxRetries,
             sleepDurationProvider: _ => RetryDelay));

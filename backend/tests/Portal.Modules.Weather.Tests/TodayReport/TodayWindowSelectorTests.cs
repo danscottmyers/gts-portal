@@ -106,6 +106,42 @@ public class TodayWindowSelectorTests
     }
 
     [Fact]
+    public void Fall_back_repeated_hour_periods_both_land_in_the_window()
+    {
+        // Arrange — fall back, 2026-11-01 (CDT −05:00 → CST −06:00 at 02:00):
+        // 01:00 local occurs TWICE. The feed carries both occurrences as
+        // separate periods — same wall clock, different offsets, different
+        // instants (06:00Z and 07:00Z).
+        var periods = new[]
+        {
+            TestPeriods.Hour("2026-11-01T00:00:00-05:00", tempF: 50),
+            TestPeriods.Hour("2026-11-01T01:00:00-05:00", tempF: 48),
+            TestPeriods.Hour("2026-11-01T01:00:00-06:00", tempF: 47),
+            TestPeriods.Hour("2026-11-01T02:00:00-06:00", tempF: 46),
+        };
+        var now = FakeClock.At("2026-11-01T06:30:00Z"); // 01:30, second occurrence (−06:00)
+
+        // Act
+        var window = _selector.Select(periods, now.UtcNow);
+
+        // Assert — rule 1 takes the FIRST period's offset (−05:00), so
+        // 06:30Z dates as 01:30 Nov 1: today is Nov 1. Every period is dated
+        // Nov 1 by its OWN offset, so both occurrences of the repeated hour
+        // land in the window — neither is dropped nor double-shifted.
+        window.IsTomorrow.Should().BeFalse();
+        window.LocalDate.Should().Be(new DateOnly(2026, 11, 1));
+        window.Periods.Should().Equal(periods);
+
+        var repeatedHour = window.Periods
+            .Where(p => p.StartTime.DateTime.Hour == 1)
+            .ToList();
+        repeatedHour.Should().HaveCount(2);
+        repeatedHour[0].StartTime.Offset.Should().Be(TimeSpan.FromHours(-5));
+        repeatedHour[1].StartTime.Offset.Should().Be(TimeSpan.FromHours(-6));
+        repeatedHour[1].StartTime.UtcDateTime.Should().Be(new DateTime(2026, 11, 1, 7, 0, 0, DateTimeKind.Utc));
+    }
+
+    [Fact]
     public void TodayLocal_comes_from_the_first_periods_offset_not_the_UTC_date()
     {
         // Arrange — 05:00Z on Nov 17 UTC is 23:00 on Nov 16 in −06:00: the

@@ -13,17 +13,20 @@ public sealed class WeatherOptions
     public const string SectionName = "Weather";
 
     /// <summary>
-    /// NWS API base address. Overridable so tests and non-production
-    /// environments can point at a stub without code changes.
+    /// NWS API base address, origin-only (scheme + host + optional port). A
+    /// path component would be discarded by <c>new Uri(base, relative)</c>
+    /// when the client resolves its relative paths. Overridable so tests and
+    /// non-production environments can point at a stub without code changes.
     /// </summary>
     public string BaseUrl { get; set; } = "https://api.weather.gov";
 
     /// <summary>
     /// Identifying User-Agent the NWS API policy requires on every request
-    /// (config key <c>Weather:NwsUserAgent</c>). NWS may reject unidentified
-    /// clients, so callers should treat an unset value as a configuration
-    /// error — the client skips the header only when this is empty.
+    /// (config key <c>Weather:NwsUserAgent</c>). Mandatory: the client fails
+    /// loudly at first use when unset, and the attribute documents the
+    /// contract for options validation wiring.
     /// </summary>
+    [Required(AllowEmptyStrings = false)]
     public string UserAgent { get; set; } = string.Empty;
 
     /// <summary>

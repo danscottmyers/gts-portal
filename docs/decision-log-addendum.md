@@ -198,3 +198,47 @@ from any other source stays an unexpected exception and becomes the safe 500.
   waits for the first endpoint that carries the policy (Task 7/9 suites
   cover every endpoint's 403 path); `OnForbidden` is pinned at the unit
   level through the real `ForbiddenContext`.
+
+## 2026-11-16 — Weather today-window logic and NWS client (Task 8)
+
+Consequential choices locked in with `Portal.Modules.Weather`'s selector,
+client and report mapping; each one constrains Task 9's endpoint work.
+
+- **The per-request timeout spans the Polly retry, and its exception is NOT
+  a client disconnect.** `NwsClient.SendAsync` wraps each call in a CTS
+  linked to the caller's token plus `CancelAfter(TimeoutSeconds)` — the
+  budget covers the whole `SendAsync`, including the retry the Polly
+  pipeline performs inside it (so a hung first attempt consumes the budget;
+  the retry never gets a second full window). Exception contract: a timeout
+  surfaces as `OperationCanceledException`/`TaskCanceledException` bound to
+  the LINKED token — not to `HttpContext.RequestAborted` — so
+  `GlobalErrorMiddleware`'s client-disconnect carve-out (Task 5: cancel
+  bound to the request's own token logs at Debug and propagates) does NOT
+  cover it; an upstream timeout reaching the middleware would surface as a
+  500. Task 9's endpoint must therefore distinguish caller-aborted
+  (propagate per the Task 5 carve-out) from upstream-timeout (catch, map to
+  the stale-cache fallback or a 502 envelope) rather than letting either
+  become an unhandled 500.
+- **Null probability-of-precipitation is mapped to 0**, not surfaced as
+  null. NWS omits PoP for some periods; the design's `precipChancePct` is a
+  single integer per day (max across the day's periods), so a nullable
+  member would force every consumer to branch on "no estimate". The
+  tradeoff is product-visible and accepted: a period with no NWS estimate
+  renders as "0%" — indistinguishable from a genuine 0% — because the
+  alternative (null-through to the UI as "—") buys a distinction the
+  hourly strip has no place to show in iteration one.
+- **`locationLabel` falls back to the literal "Selected location"** when
+  the point response carries no usable `relativeLocation` city/state
+  (half-labels pass through: city-only → `"Bentonville"`, state-only →
+  `"AR"`). The label means "the place NWS reverse-geocoded"; when NWS
+  resolved no place the user still picked a location, so an empty string or
+  null was rejected as a worse UI contract than an honest neutral label.
+  Frontend styling should treat it as any other label.
+- **`isTomorrow` reports still carry today's-evening prose.** The detailed
+  forecast comes from the first 12h period overlapping the DISPLAYED local
+  day with non-empty prose. In the late-night case the displayed day is
+  tomorrow, and the first overlapping 12h period is "Tonight" (18:00 today
+  → 06:00 tomorrow) — its prose describes tonight's weather even though the
+  hero/hourly surfaces show tomorrow. Accepted as specified (first
+  overlapping period wins); if the frontend wants day-specific prose for
+  `isTomorrow` reports, that is a deliberate mapping change, not drift.
