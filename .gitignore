@@ -1,0 +1,27 @@
+# GTS Portal — root .gitignore
+# Covers the .NET backend, the future React frontend, and local tooling.
+
+# .NET build output
+[Bb]in/
+[Oo]bj/
+
+# Visual Studio / Rider user files
+*.user
+.vs/
+.idea/
+
+# Node / frontend
+node_modules/
+dist/
+
+# Environment / secrets
+.env
+
+# Local databases
+*.db
+
+# Test and coverage output
+TestResults/
+coverage/
+playwright-report/
+test-results/
