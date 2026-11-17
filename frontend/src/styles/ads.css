@@ -1104,6 +1104,136 @@ a:focus-visible,
 }
 
 /* --------------------------------------------------------------------------
+   Weather report (Task 12) — screen-specific layout glue over the shared
+   primitives (design.md §8: "no bespoke CSS beyond layout glue").
+   Tokens only; BEM. Additions documented in docs/decision-log-addendum.md.
+   -------------------------------------------------------------------------- */
+
+/* Stacked report sections below the location heading */
+.ads-weather {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ads-space-2);
+  margin-block-start: var(--ads-space-2);
+}
+
+/* Hero — NWS icon beside the large temperature + condition */
+.ads-weather-hero {
+  display: flex;
+  align-items: center;
+  gap: var(--ads-space-2);
+}
+
+.ads-weather-hero__icon {
+  flex: none;
+  width: 4rem;
+  height: 4rem;
+}
+
+.ads-weather-hero__temp {
+  margin: 0;
+  font-size: var(--ads-text-3xl);
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--ads-color-text-primary);
+}
+
+/* High / low / precip row */
+.ads-weather-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ads-space-1) var(--ads-space-4);
+  margin: 0;
+}
+
+.ads-weather-stats__label {
+  margin: 0;
+  font-size: var(--ads-text-sm);
+  color: var(--ads-color-text-secondary);
+}
+
+.ads-weather-stats__value {
+  margin: 0;
+  font-size: var(--ads-text-lg);
+  font-weight: 600;
+  color: var(--ads-color-text-primary);
+}
+
+/* Hourly strip — horizontal scroll on phones, an even one-row grid from
+   the lg breakpoint up */
+.ads-hourly {
+  display: flex;
+  gap: var(--ads-space-1);
+  margin: 0;
+  padding: 0 0 var(--ads-space-1);
+  list-style: none;
+  overflow-x: auto;
+}
+
+.ads-hourly__item {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--ads-space-05);
+  min-width: 4.5rem;
+  padding: var(--ads-space-1) var(--ads-space-2);
+  border: 1px solid var(--ads-color-border);
+  border-radius: var(--ads-radius-md);
+  background: var(--ads-color-surface);
+}
+
+@media (min-width: 992px) {
+  .ads-hourly {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(4.5rem, 1fr);
+    overflow-x: visible;
+  }
+}
+
+/* NWS alert — dismissible warning banner (severity pill + title + copy) */
+.ads-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ads-space-1) var(--ads-space-2);
+  padding: var(--ads-space-2);
+  background: var(--ads-color-warning-soft);
+  border: 1px solid var(--ads-color-warning);
+  border-radius: var(--ads-radius-md);
+}
+
+.ads-alert__severity {
+  flex: none;
+  padding: 0.125rem 0.5rem;
+  border-radius: var(--ads-radius-full);
+  background: var(--ads-color-warning);
+  color: var(--ads-color-on-primary);
+  font-size: var(--ads-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.ads-alert__body {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.ads-alert__title {
+  margin: 0;
+  font-weight: 600;
+  color: var(--ads-color-warning-text);
+}
+
+.ads-alert__description {
+  margin: 0;
+  font-size: var(--ads-text-sm);
+  color: var(--ads-color-text-secondary);
+}
+
+/* --------------------------------------------------------------------------
    Utilities
    -------------------------------------------------------------------------- */
 

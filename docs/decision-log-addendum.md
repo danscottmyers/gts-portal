@@ -652,3 +652,52 @@ forever. Fixed shape:
   one** — it closes on route change and on re-clicking a link (the active
   link does not change the location). Deliberate disclosure scope; add the
   dismissal patterns when a UX pass touches the shell.
+
+## 2026-11-17 — Weather sub-app UI: new ads-* classes, en-US time formatting and the stale marker (Task 12)
+
+- **Five small `ads-*` additions implement the weather screen's layout glue
+  (design.md §8: "no bespoke CSS beyond layout glue")** — all BEM inside
+  their own blocks, every value from the token block, no raw hex:
+  `ads-weather` (stacked report sections under the location heading),
+  `ads-weather-hero` (+`__icon`, `__temp` at `--ads-text-3xl`),
+  `ads-weather-stats` (+`__item`, `__label`, `__value` — the high/low/precip
+  `dl`), `ads-hourly` (+`__item` — `overflow-x: auto` on phones, an even
+  one-row grid from 992px up), and `ads-alert` (+`__severity`, `__body`,
+  `__title`, `__description` — the design's "dismissible warning banner",
+  which the component catalog has no class for; the severity pill pairs
+  `--ads-color-on-primary` on `--ads-color-warning` at ~5.0:1 AA). The
+  hourly strip's per-item text uses the generic `ads-text` utilities rather
+  than another block's elements.
+- **Time formatting is pinned to `en-US` in `features/weather/format.ts`.**
+  The NWS-backed sub-app is U.S.-only by domain (the backend answers
+  422 `DOMAIN_UNSUPPORTED_LOCATION` for anything else), so the screen's
+  time conventions follow the data source rather than the device locale —
+  and tests are deterministic regardless of the machine's locale. ICU 72+
+  renders hour-12 separators as U+202F; the formatters normalize that to a
+  plain space so the visible text is the familiar "3 PM". The instants
+  themselves are still rendered in the DEVICE's local zone ("as of" shows
+  its own age, design.md §7).
+- **No separate "stale" badge, though the plan's Task 12 sketch mentions
+  one.** The Task 9 backend decision already resolved this: last-good
+  reports are served with their ORIGINAL `observedAt` and no stale flag was
+  added to the wire. The "As of …" line on the hero is the staleness marker
+  the design §7 describes; a frontend-only badge would have to invent a
+  wire field or a heuristic.
+- **`AUTH_UNAUTHENTICATED` from a weather fetch takes the error toast +
+  Retry, consistent with the Task 11 Home decision** (the shell renders the
+  sign-in overlay for a whole-portal unauthenticated state, so a wire 401
+  here means the token THAT request carried died mid-session).
+- **`useGeolocation` is a promise seam without its own busy state** — it
+  resolves `{ status: 'granted' | 'failed', reason }` and never rejects; the
+  page's `locating` phase owns the button's loading state. It reads
+  `navigator.geolocation` at call time (not module load) so Task 14's
+  browser-level Playwright geolocation mock injects cleanly.
+- **Route slots are boundary-wrapped at the element level** — the
+  ErrorBoundary wraps the PermissionGuard AND the screen, so a crash in
+  either cannot take down the shell (design.md §9). The role-admin slot is
+  wrapped now (around its placeholder) so Task 13 only swaps the child.
+- **A geolocation denial, unavailability, timeout or a no-API browser all
+  land in the same search fallback** with a short per-reason note
+  (`SEARCH_NOTES`), and a 422 `DOMAIN_UNSUPPORTED_LOCATION` reuses the
+  search phase with the server's safe message as the note — search is
+  never a dead end.

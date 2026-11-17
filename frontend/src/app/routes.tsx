@@ -2,8 +2,10 @@ import type { ReactNode } from 'react';
 import { Route, Routes, Link } from 'react-router-dom';
 import { HomePage } from '../features/home/HomePage';
 import { requireRegistryEntry, type SubAppEntry } from '../features/registry';
+import { WeatherPage } from '../features/weather/WeatherPage';
 import { PermissionsProvider } from '../lib/permissions';
 import { AuthProvider } from './AuthProvider';
+import { ErrorBoundary } from './ErrorBoundary';
 import { OidcCallback } from './OidcCallback';
 import { PermissionGuard } from './PermissionGuard';
 import { PortalShell } from './PortalShell';
@@ -17,6 +19,9 @@ import { PortalShell } from './PortalShell';
  *
  * Guard wiring comes from each registry entry's guard rule (single source
  * for what guards what; the backend re-checks everything — design §6).
+ * Each sub-app SLOT also sits inside an ErrorBoundary (design §9): one
+ * sub-app crashing must never take down the shell, so the boundary wraps
+ * the guard AND the screen.
  */
 
 const weatherEntry = requireRegistryEntry('weather');
@@ -31,18 +36,6 @@ function guardedScreen(entry: SubAppEntry, screen: ReactNode): ReactNode {
     <PermissionGuard subAppKey={entry.key} minimum={entry.guard.minimum}>
       {screen}
     </PermissionGuard>
-  );
-}
-
-/** TODO(Task 12): the real Weather screen replaces this placeholder. */
-function WeatherPagePlaceholder() {
-  return (
-    <main className="ads-container">
-      <h1 className="ads-heading ads-heading--h1">Today's Weather Report</h1>
-      <p className="ads-text ads-text--secondary">
-        Weather sub-app placeholder — the screen arrives in Task 12.
-      </p>
-    </main>
   );
 }
 
@@ -86,11 +79,25 @@ export function AppRoutes() {
             <Route path="/" element={<HomePage />} />
             <Route
               path={weatherEntry.route}
-              element={guardedScreen(weatherEntry, <WeatherPagePlaceholder />)}
+              element={
+                <ErrorBoundary
+                  title="Weather isn't available right now"
+                  message="The weather screen hit an unexpected problem. Try again — if it keeps happening, check back later."
+                >
+                  {guardedScreen(weatherEntry, <WeatherPage />)}
+                </ErrorBoundary>
+              }
             />
             <Route
               path={roleAdminEntry.route}
-              element={guardedScreen(roleAdminEntry, <RoleAdminPagePlaceholder />)}
+              element={
+                <ErrorBoundary
+                  title="Role Admin isn't available right now"
+                  message="The Role Admin screen hit an unexpected problem. Try again — if it keeps happening, check back later."
+                >
+                  {guardedScreen(roleAdminEntry, <RoleAdminPagePlaceholder />)}
+                </ErrorBoundary>
+              }
             />
             <Route path="*" element={<NotFoundPage />} />
           </Route>
