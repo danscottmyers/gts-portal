@@ -9,6 +9,11 @@ import { MAX_USER_SUB_LENGTH } from './roleAdminApi';
  * validation and the control state; the caller owns the mutation and its
  * optimistic mechanics.
  *
+ * Named GrantForm, not the plan sketch's "UserPicker": this component
+ * grants a role to an identifier, it does not PICK anything — the screen's
+ * picker is the sub-app selector above it (RoleAdminPage), and two
+ * "pickers" on one screen would be one name too many.
+ *
  * The User ID is deliberately labeled as the Keycloak `sub` claim, and the
  * helper text spells out WHY (a username would create a grant row that
  * never matches the target's token) — this is the recorded contract and the
@@ -19,20 +24,24 @@ import { MAX_USER_SUB_LENGTH } from './roleAdminApi';
  * > 64 chars → too long) so an invalid submit never reaches the network —
  * the client-side check runs first and short-circuits with an inline error.
  * `onGrant` resolves to `true` when the grant settled successfully; the
- * input clears only then, so a failure keeps the text for a retry.
+ * input clears only then, so a failure keeps the text for a retry. While
+ * `busy`, the submit short-circuits — the second belt behind the disabled
+ * button for mutation serialization (Enter-key implicit submission
+ * included).
  */
 
 const ROLE_CHOICES: readonly PortalRole[] = ['admin', 'contributor', 'viewer'];
 
-interface UserPickerProps {
+interface GrantFormProps {
   /** Submit a validated grant; resolves true on success, false on failure
       (the caller renders the failure surface — toast/rollback). */
   onGrant: (userSub: string, role: PortalRole) => Promise<boolean>;
-  /** True while a mutation is in flight — the submit button disables. */
+  /** True while a mutation is in flight — the submit button disables and
+      the submit handler short-circuits. */
   busy: boolean;
 }
 
-export function UserPicker({ onGrant, busy }: UserPickerProps) {
+export function GrantForm({ onGrant, busy }: GrantFormProps) {
   const [userSub, setUserSub] = useState('');
   const [role, setRole] = useState<PortalRole>('viewer');
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -43,6 +52,10 @@ export function UserPicker({ onGrant, busy }: UserPickerProps) {
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    // Serialization backstop: no second onGrant while one is in flight —
+    // the page's mutationPending early-return is the first belt, this is
+    // the second (covers a submit event reaching the form by any path).
+    if (busy) return;
     const trimmed = userSub.trim();
     if (trimmed.length === 0) {
       setValidationError("Enter the user's Keycloak sub claim.");
@@ -61,7 +74,7 @@ export function UserPicker({ onGrant, busy }: UserPickerProps) {
   };
 
   return (
-    <form className="ads-role-admin__form" onSubmit={submit} noValidate>
+    <form className="ads-role-admin__form" onSubmit={submit} noValidate data-testid="role-admin-grant-form">
       <div className="ads-role-admin__field">
         <label className="ads-role-admin__label" htmlFor={inputId}>
           User ID (Keycloak sub claim)

@@ -838,3 +838,66 @@ the plan's sketch:
   flush after afterEach's mockReset (observed as an intermittent
   unimplemented-mock TypeError). The suite ran 10 consecutive clean passes
   after pinning that.
+
+## 2026-11-17 - Role Admin review fixes: concurrency tests, GrantForm rename, mono token (Task 13)
+
+Corrections from the Task 13 code review. Choices locked here:
+
+- **The switch-during-in-flight-mutation race is now PINNED by a test** (the
+  WeatherPage controlled-promise pattern): a grant left hanging while the
+  admin switches sub-apps; the reports list lands, THEN the grant settles.
+  The seq-generation guard must skip the settlement - no ghost row in the
+  new sub-app's list, the new view untouched, and the busy state released
+  (the grant DID succeed server-side; it just never paints on the screen
+  the admin has left). Alongside it, the roles state now CARRIES the key
+  it was loaded for and the render derives the skeleton whenever that key
+  differs from the current selection - fixing the one-frame transient
+  where the old list painted under the new heading between the picker
+  click and the roles load's own loading flip. Pure-render derivation, no
+  new setState, no change to the flake-fixed await pattern.
+- **Mutation serialization is pinned twice.** While a grant is in flight
+  the grant button AND every revoke button disable (one role change in
+  flight at a time; a second click cannot fire a second PUT). The
+  Enter-key implicit-submission path is covered by two belts: the
+  disabled default button blocks the browser's implicit submit (jsdom
+  enforces this), and GrantForm's own `busy` short-circuit now returns
+  before validation for ANY submit event that reaches the form -
+  `fireEvent.submit` pins the backstop.
+- **The decision-log claim "ANY new activity clears the toast" is now
+  actually pinned**: a new test starts a second grant while the first
+  attempt's failure toast is up and asserts the toast is gone BEFORE the
+  second PUT settles. (The original Task 13 entry's sentence stood ahead
+  of its evidence - this closes that gap the preferred way, with the test.)
+- **`UserPicker.tsx` renamed to `GrantForm.tsx`** (component `GrantForm`).
+  It grants a role to an identifier; it picks nothing - and the screen
+  already HAS a picker (the sub-app selector). Code and this log now
+  agree; the CSS block stays `ads-role-admin__*` (the form's classes were
+  never picker-named).
+- **Appended-grant ordering trade-off, recorded:** a grant to a NEW
+  userSub appends the row at the END of the current list and stays there
+  until the next roles refetch, even though the server would sort it
+  (role desc, then userSub ordinal) into a different position; an
+  in-place role change keeps the row's position for the same reason.
+  Deliberate: re-sorting locally would silently invent a second ordering
+  opinion that could drift from the wire contract, and a refetch after
+  every grant is exactly the chatty behavior the optimistic update exists
+  to avoid. The next navigation/refetch restores the served order.
+- **The monospace stack is now the `--ads-font-mono` token** (Typography
+  section of ads.css: ui-monospace, Cascadia Mono, Consolas, Courier New).
+  The role-row's user-sub consumes the token instead of the raw stack it
+  shipped with; the token is the Task 13 review's tokenization candidate,
+  done now since it was trivial. No brand mono font is bundled - this is
+  the system stack by design.
+- **Stale `/me` after self-mutations is accepted for iteration one
+  (Task 14 note):** revoking or downgrading YOUR OWN role on a sub-app
+  does not call `permissions.reload()`, so the shell's nav/badges can show
+  a role you no longer hold until the next reload. The backend re-checks
+  every call (the next API call fails 403 and the guard surfaces it), and
+  the seed-admin path recovers, so this is a UX staleness issue, not an
+  authorization one. A follow-up should decide whether a self-affecting
+  mutation triggers `reload()` (and whether the whole-portal refetch
+  blinks the shell) - deliberately NOT improvised here.
+- **Test-count arithmetic:** the review estimated ~146-150; four tests
+  were specified (switch-race, serialization, implicit-submit,
+  toast-clearance) and four were added - 140 + 4 = 144 is the correct
+  count for this scope, not a shortfall.

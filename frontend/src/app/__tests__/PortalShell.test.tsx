@@ -278,8 +278,6 @@ describe('PortalShell', () => {
     });
     fetchRolesMock.mockResolvedValue([]);
 
-    fetchRolesMock.mockResolvedValue([]);
-
     render(
       <MemoryRouter initialEntries={['/role-admin']}>
         <AppRoutes />
@@ -323,8 +321,6 @@ describe('PortalShell', () => {
         { key: 'weather', name: 'Weather', icon: null, route: '/weather', myRole: null },
       ],
     });
-    fetchRolesMock.mockResolvedValue([]);
-
     fetchRolesMock.mockResolvedValue([]);
 
     render(

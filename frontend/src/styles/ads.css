@@ -119,6 +119,11 @@
   --ads-text-2xl: clamp(1.5rem, 5vw, 2rem);
   --ads-text-3xl: clamp(2rem, 6vw, 2.5rem);
 
+  /* Monospace stack for identifiers (Keycloak subs, ids) — the system mono
+     stack; no brand mono font is bundled. Tokenized so call sites never
+     repeat the raw list (Task 13 review). */
+  --ads-font-mono: ui-monospace, 'Cascadia Mono', Consolas, 'Courier New', monospace;
+
   /* Heading scale (mobile standard's ads-h1/h2/h3 clamp values). */
   --ads-heading-h1: clamp(1.75rem, 8vw, 3rem);
   --ads-heading-h2: clamp(1.5rem, 6vw, 2.25rem);
@@ -1304,7 +1309,7 @@ a:focus-visible,
   flex: 1 1 12rem;
   min-width: 0;
   margin: 0;
-  font-family: ui-monospace, 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  font-family: var(--ads-font-mono);
   font-size: var(--ads-text-sm);
   overflow-wrap: anywhere;
 }

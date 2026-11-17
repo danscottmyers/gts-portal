@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -419,6 +419,143 @@ describe('RoleAdminPage — revoke flow', () => {
     expect(screen.getByRole('button', { name: `Revoke ${ALICE}` })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Confirm revoke/ })).not.toBeInTheDocument();
     expect(revokeRoleMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('RoleAdminPage — concurrency guards', () => {
+  it('a grant settling after a sub-app switch must not corrupt the new sub-app list', async () => {
+    fetchSubAppsMock.mockResolvedValue(PORTAL_ADMIN_PAYLOAD);
+    // weather's roles resolve at once; reports' roles are HELD so the test
+    // controls when the new sub-app's list lands (the WeatherPage
+    // controlled-promise pattern).
+    let resolveReportsRoles!: (value: RoleAssignmentDto[]) => void;
+    fetchRolesMock
+      .mockResolvedValueOnce([{ userSub: ALICE, role: 'viewer' }])
+      .mockImplementationOnce(
+        () =>
+          new Promise<RoleAssignmentDto[]>((resolve) => {
+            resolveReportsRoles = resolve;
+          }),
+      );
+    // The grant hangs until the test releases it — past the switch.
+    let settleGrant!: (value: RoleAssignmentDto) => void;
+    grantRoleMock.mockImplementation(
+      () =>
+        new Promise<RoleAssignmentDto>((resolve) => {
+          settleGrant = resolve;
+        }),
+    );
+    const user = userEvent.setup();
+    renderPage();
+
+    // Boot into weather's list and start a grant that will not settle yet.
+    await screen.findByTestId(`role-admin-row-${ALICE}`);
+    await user.type(screen.getByLabelText(USER_ID_LABEL), DAVE);
+    await user.click(screen.getByRole('radio', { name: 'Contributor' }));
+    await user.click(screen.getByRole('button', { name: 'Grant role' }));
+    expect(await screen.findByTestId(`role-admin-row-${DAVE}`)).toBeInTheDocument();
+
+    // Switch to reports while the grant is still in flight. The weather
+    // list must NOT paint under the new heading (derived stale skeleton)…
+    await user.click(screen.getByTestId('role-admin-option-reports'));
+    expect(screen.queryByTestId(`role-admin-row-${ALICE}`)).not.toBeInTheDocument();
+    expect(screen.getByTestId('role-admin-roles-loading')).toBeInTheDocument();
+
+    // …reports' own list lands.
+    await act(async () => {
+      resolveReportsRoles([{ userSub: BOB, role: 'admin' }]);
+    });
+    expect(await screen.findByTestId(`role-admin-row-${BOB}`)).toBeInTheDocument();
+
+    // NOW the weather grant settles — its fetch generation is stale, so the
+    // settlement must be SKIPPED: no ghost row in reports' list, and the
+    // new view is untouched.
+    await act(async () => {
+      settleGrant({ userSub: DAVE, role: 'contributor' });
+    });
+    expect(screen.queryByTestId(`role-admin-row-${DAVE}`)).not.toBeInTheDocument();
+    expect(screen.getAllByTestId(/^role-admin-row-/)).toHaveLength(1);
+    expect(screen.getByTestId(`role-admin-row-${BOB}`)).toHaveTextContent('Admin');
+    expect(screen.getByRole('heading', { name: 'Reports roles', level: 2 })).toBeInTheDocument();
+    // The grant DID settle server-side, so the form released its busy state
+    // even though its row never painted here.
+    expect(screen.getByRole('button', { name: 'Grant role' })).toBeEnabled();
+  });
+
+  it('mutations serialize: grant and revoke controls disable while a grant is in flight', async () => {
+    await renderWithRoles(rolesPayload());
+    let settleGrant!: (value: RoleAssignmentDto) => void;
+    grantRoleMock.mockImplementation(
+      () =>
+        new Promise<RoleAssignmentDto>((resolve) => {
+          settleGrant = resolve;
+        }),
+    );
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(USER_ID_LABEL), DAVE);
+    const grantButton = screen.getByRole('button', { name: 'Grant role' });
+    await user.click(grantButton);
+
+    expect(grantRoleMock).toHaveBeenCalledTimes(1);
+    // Everything mutable is disabled while the PUT is in flight…
+    expect(grantButton).toBeDisabled();
+    expect(screen.getByRole('button', { name: `Revoke ${ALICE}` })).toBeDisabled();
+    expect(screen.getByRole('button', { name: `Revoke ${BOB}` })).toBeDisabled();
+
+    // …so a second attempt cannot fire a second PUT.
+    await user.click(grantButton);
+    expect(grantRoleMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      settleGrant({ userSub: DAVE, role: 'contributor' });
+    });
+    expect(await screen.findByTestId(`role-admin-row-${DAVE}`)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Grant role' })).toBeEnabled();
+  });
+
+  it('implicit submit while busy does not double-submit', async () => {
+    await renderWithRoles([{ userSub: ALICE, role: 'viewer' }]);
+    grantRoleMock.mockImplementation(
+      () => new Promise<RoleAssignmentDto>(() => {}), // never settles
+    );
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(USER_ID_LABEL), DAVE);
+    await user.click(screen.getByRole('button', { name: 'Grant role' }));
+    expect(grantRoleMock).toHaveBeenCalledTimes(1);
+
+    // Enter in the input cannot implicitly submit: the form's default
+    // button is disabled while busy (jsdom enforces that), and the form's
+    // own busy guard is the backstop for any other submit path — neither
+    // may re-PUT.
+    await user.type(screen.getByLabelText(USER_ID_LABEL), '{Enter}');
+    fireEvent.submit(screen.getByTestId('role-admin-grant-form'));
+    expect(grantRoleMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('starting a new mutation clears the previous failure toast (the pinned dismissal rule)', async () => {
+    await renderWithRoles([{ userSub: ALICE, role: 'viewer' }]);
+    grantRoleMock
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 500,
+          code: 'HTTP_500',
+          message: 'First attempt failed.',
+        }),
+      )
+      .mockImplementation(() => new Promise<RoleAssignmentDto>(() => {})); // hangs
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(USER_ID_LABEL), DAVE);
+    await user.click(screen.getByRole('button', { name: 'Grant role' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('First attempt failed.');
+
+    // The second grant keeps the input's text (a settled failure does) and
+    // clears the toast BEFORE its PUT settles — the mutation half of the
+    // pinned "new activity clears the toast" rule.
+    await user.click(screen.getByRole('button', { name: 'Grant role' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(grantRoleMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId(`role-admin-row-${DAVE}`)).toBeInTheDocument();
   });
 });
 

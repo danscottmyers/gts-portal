@@ -5,7 +5,7 @@ import type { PortalRole } from '../../lib/permissions';
 import { fetchSubApps, type SubAppSummaryDto } from '../home/homeApi';
 import { ROLE_LABELS } from '../registry';
 import { RolesList } from './RolesList';
-import { UserPicker } from './UserPicker';
+import { GrantForm } from './GrantForm';
 import { fetchRoles, grantRole, revokeRole, type RoleAssignmentDto } from './roleAdminApi';
 
 /**
@@ -46,7 +46,10 @@ import { fetchRoles, grantRole, revokeRole, type RoleAssignmentDto } from './rol
  * overwrite a newer one, and a mutation captures that seq at start so its
  * settlement writes ONLY while no newer roles load began (a key switch or
  * a Retry during an in-flight mutation must not be clobbered by it — the
- * toast still reports the outcome either way).
+ * toast still reports the outcome either way). The roles state also
+ * carries the key it was loaded FOR, and the render derives the skeleton
+ * whenever that key differs from the current selection — the previous
+ * sub-app's list can never paint one frame under the new heading.
  */
 
 type PickerState =
@@ -56,9 +59,12 @@ type PickerState =
 
 type RolesState =
   | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'ready'; roles: RoleAssignmentDto[] }
-  | { status: 'error' };
+  | { status: 'loading'; key: string }
+  | { status: 'ready'; key: string; roles: RoleAssignmentDto[] }
+  | { status: 'error'; key: string };
+
+/** A roles state that belongs to the CURRENT selection (see rolesView). */
+type LoadedRolesState = Exclude<RolesState, { status: 'idle' }>;
 
 type ToastAction =
   | { kind: 'home' }
@@ -161,18 +167,18 @@ export function RoleAdminPage() {
       // The synchronous resets below (skeleton flip; stale armed confirm
       // and toast dropped BEFORE the fetch) are intentional — see the
       // loadRoles call site's comment for the rationale.
-      setRolesState({ status: 'loading' });
+      setRolesState({ status: 'loading', key });
       setConfirmUserSub(null);
       setToast(null); // pinned dismissal rule: new activity clears the toast
       fetchRoles(key)
         .then((roles) => {
           if (rolesSeq.current !== seq) return;
           lastNotFoundKey.current = null;
-          setRolesState({ status: 'ready', roles });
+          setRolesState({ status: 'ready', key, roles });
         })
         .catch((cause: unknown) => {
           if (rolesSeq.current !== seq) return;
-          setRolesState({ status: 'error' });
+          setRolesState({ status: 'error', key });
           applyError(toApiError(cause), key);
         });
     },
@@ -187,6 +193,13 @@ export function RoleAdminPage() {
       ? (options.find((option) => option.key === selectedKey) ?? options[0] ?? null)
       : null;
   const selectedKeyNow = selected?.key ?? null;
+
+  // Derived view of the roles state against the CURRENT selection: a state
+  // left over from a PREVIOUS key renders as the skeleton, so the old list
+  // can never paint one frame under the new heading between the picker
+  // click and the roles load's own loading flip.
+  const rolesView: LoadedRolesState | null =
+    rolesState.status !== 'idle' && rolesState.key === selectedKeyNow ? rolesState : null;
 
   useEffect(() => {
     // No idle-reset branch: when the selection is null (picker loading,
@@ -204,7 +217,14 @@ export function RoleAdminPage() {
       already listed), settled on the server's returned row. */
   const grant = async (userSub: string, role: PortalRole): Promise<boolean> => {
     const key = selectedKeyNow;
-    if (key === null || mutationPending || rolesState.status !== 'ready') return false;
+    if (
+      key === null ||
+      mutationPending ||
+      rolesState.status !== 'ready' ||
+      rolesState.key !== key
+    ) {
+      return false;
+    }
     const seqAtStart = rolesSeq.current;
     const before = rolesState.roles;
     const optimistic = before.some((assignment) => assignment.userSub === userSub)
@@ -212,7 +232,7 @@ export function RoleAdminPage() {
           assignment.userSub === userSub ? { userSub, role } : assignment,
         )
       : [...before, { userSub, role }];
-    setRolesState({ status: 'ready', roles: optimistic });
+    setRolesState({ status: 'ready', key, roles: optimistic });
     setMutationPending(true);
     setToast(null); // pinned dismissal rule
     try {
@@ -220,6 +240,7 @@ export function RoleAdminPage() {
       if (rolesSeq.current === seqAtStart) {
         setRolesState({
           status: 'ready',
+          key,
           roles: optimistic.map((assignment) =>
             assignment.userSub === saved.userSub ? saved : assignment,
           ),
@@ -228,7 +249,7 @@ export function RoleAdminPage() {
       return true;
     } catch (cause) {
       if (rolesSeq.current === seqAtStart) {
-        setRolesState({ status: 'ready', roles: before }); // rollback
+        setRolesState({ status: 'ready', key, roles: before }); // rollback
       }
       applyError(toApiError(cause), key);
       return false;
@@ -241,10 +262,17 @@ export function RoleAdminPage() {
       so success needs no further reconciliation. */
   const revoke = async (userSub: string): Promise<void> => {
     const key = selectedKeyNow;
-    if (key === null || mutationPending || rolesState.status !== 'ready') return;
+    if (
+      key === null ||
+      mutationPending ||
+      rolesState.status !== 'ready' ||
+      rolesState.key !== key
+    ) {
+      return;
+    }
     const seqAtStart = rolesSeq.current;
     const before = rolesState.roles;
-    setRolesState({ status: 'ready', roles: before.filter((a) => a.userSub !== userSub) });
+    setRolesState({ status: 'ready', key, roles: before.filter((a) => a.userSub !== userSub) });
     setConfirmUserSub(null);
     setMutationPending(true);
     setToast(null); // pinned dismissal rule
@@ -252,7 +280,7 @@ export function RoleAdminPage() {
       await revokeRole(key, userSub);
     } catch (cause) {
       if (rolesSeq.current === seqAtStart) {
-        setRolesState({ status: 'ready', roles: before }); // rollback
+        setRolesState({ status: 'ready', key, roles: before }); // rollback
       }
       applyError(toApiError(cause), key);
     } finally {
@@ -360,22 +388,22 @@ export function RoleAdminPage() {
               <h2 id="role-admin-roles-heading" className="ads-heading ads-heading--h2">
                 {selected.name} roles
               </h2>
-              {rolesState.status === 'loading' && <RolesSkeleton />}
-              {rolesState.status === 'error' && (
+              {(rolesView === null || rolesView.status === 'loading') && <RolesSkeleton />}
+              {rolesView?.status === 'error' && (
                 <p className="ads-text ads-text--secondary">
                   The roles list could not be loaded right now.
                 </p>
               )}
-              {rolesState.status === 'ready' && (
+              {rolesView?.status === 'ready' && (
                 <>
                   <RolesList
-                    roles={rolesState.roles}
+                    roles={rolesView.roles}
                     confirmUserSub={confirmUserSub}
                     onArmRevoke={setConfirmUserSub}
                     onConfirmRevoke={(userSub) => void revoke(userSub)}
                     busy={mutationPending}
                   />
-                  <UserPicker onGrant={grant} busy={mutationPending} />
+                  <GrantForm onGrant={grant} busy={mutationPending} />
                 </>
               )}
             </section>
