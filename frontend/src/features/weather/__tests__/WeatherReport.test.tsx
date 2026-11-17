@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { formatHour } from '../format';
@@ -159,7 +159,7 @@ describe('WeatherReport', () => {
         report={report({
           alerts: [
             {
-              severity: 'Watch',
+              severity: 'Moderate',
               title: 'Flood Watch',
               description: 'Flooding possible along low-lying areas through this evening.',
             },
@@ -168,7 +168,7 @@ describe('WeatherReport', () => {
       />,
     );
 
-    expect(screen.getByTestId('weather-alerts')).toHaveTextContent('Watch');
+    expect(screen.getByTestId('weather-alerts')).toHaveTextContent('Moderate');
     expect(screen.getByTestId('weather-alerts')).toHaveTextContent('Flood Watch');
     expect(
       screen.getByText('Flooding possible along low-lying areas through this evening.'),
@@ -181,8 +181,8 @@ describe('WeatherReport', () => {
       <WeatherReport
         report={report({
           alerts: [
-            { severity: 'Watch', title: 'Flood Watch', description: 'Flooding possible.' },
-            { severity: 'Warning', title: 'Thunderstorm Warning', description: 'Take shelter.' },
+            { severity: 'Moderate', title: 'Flood Watch', description: 'Flooding possible.' },
+            { severity: 'Severe', title: 'Thunderstorm Warning', description: 'Take shelter.' },
           ],
         })}
       />,
@@ -197,15 +197,38 @@ describe('WeatherReport', () => {
 
   it('keeps an alert dismissed across a re-render with the same report', async () => {
     const user = userEvent.setup();
-    const { rerender } = render(
-      <WeatherReport report={report({ alerts: [{ severity: 'Watch', title: 'Flood Watch', description: 'Flooding possible.' }] })} />,
-    );
+    const alerts = [
+      { severity: 'Moderate', title: 'Flood Watch', description: 'Flooding possible.' },
+    ] as const;
+    const { rerender } = render(<WeatherReport report={report({ alerts: [...alerts] })} />);
 
     await user.click(screen.getByRole('button', { name: 'Dismiss Flood Watch' }));
-    rerender(
-      <WeatherReport report={report({ alerts: [{ severity: 'Watch', title: 'Flood Watch', description: 'Flooding possible.' }] })} />,
-    );
+    rerender(<WeatherReport report={report({ alerts: [...alerts] })} />);
 
     expect(screen.queryByText('Flood Watch')).not.toBeInTheDocument();
+  });
+
+  it('hides a dead NWS icon instead of painting a broken-image artifact', () => {
+    const { container, rerender } = render(<WeatherReport report={report()} />);
+    const icon = container.querySelector('img');
+    expect(icon).not.toBeNull();
+
+    fireEvent.error(icon!);
+    expect(container.querySelector('img')).toBeNull();
+    // The condition text still carries the meaning.
+    expect(screen.getByTestId('weather-condition')).toHaveTextContent('Sunny');
+
+    // While the same dead URL keeps being served it stays hidden…
+    rerender(<WeatherReport report={report()} />);
+    expect(container.querySelector('img')).toBeNull();
+
+    // …and a different icon URL remounts the icon fresh (a re-attempt, not
+    // a resurrection of the failed instance).
+    rerender(
+      <WeatherReport
+        report={report({ current: { tempF: 62, condition: 'Sunny', icon: 'https://api.weather.gov/icons/land/night/skc' } })}
+      />,
+    );
+    expect(container.querySelector('img')).not.toBeNull();
   });
 });

@@ -42,12 +42,7 @@ function WeatherHero({ report }: { report: WeatherReportDto }) {
       ) : (
         <div className="ads-weather-hero">
           {report.current.icon && (
-            <img
-              className="ads-weather-hero__icon"
-              src={report.current.icon}
-              alt=""
-              // Decorative: the condition text carries the meaning (alt="").
-            />
+            <WeatherIcon key={report.current.icon} src={report.current.icon} />
           )}
           <div>
             <p className="ads-weather-hero__temp">{report.current.tempF}°F</p>
@@ -60,6 +55,27 @@ function WeatherHero({ report }: { report: WeatherReportDto }) {
         </div>
       )}
     </section>
+  );
+}
+
+/** The hero's NWS icon. A dead icon URL must not paint a browser
+    broken-image artifact: onError hides this instance (the condition text
+    still carries the meaning — alt="" stays decorative). Keyed by `src`
+    upstream: while the same dead URL keeps being served the icon stays
+    hidden; a different URL remounts fresh — a re-attempt, not a
+    resurrection. In practice the report never changes within a mount (the
+    page unmounts this component while refetching), so the key is
+    belt-and-braces for a future in-place report refresh. */
+function WeatherIcon({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return (
+    <img
+      className="ads-weather-hero__icon"
+      src={src}
+      alt=""
+      onError={() => setFailed(true)}
+    />
   );
 }
 
@@ -116,9 +132,11 @@ function HourlyStrip({
 }
 
 /** NWS alerts as dismissible warning banners. Dismissal is LOCAL state keyed
-    by the alert title (the backend's dedup key), so a refetch of the same
-    report keeps previously dismissed banners hidden — and two alerts that
-    share a title dismiss together, mirroring the backend's dedup. */
+    by the alert title (the backend's dedup key): it survives same-mount
+    re-renders (a refetch that swaps the report object in place), but a full
+    loading cycle replaces this component and resets dismissal — accepted
+    for iteration 1. Two alerts sharing a title dismiss together, mirroring
+    the backend's dedup. */
 function AlertBanners({ alerts }: { alerts: WeatherAlertDto[] }) {
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
   const visible = alerts.filter((alert) => !dismissed.has(alert.title));

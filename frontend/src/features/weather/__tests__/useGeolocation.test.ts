@@ -61,6 +61,13 @@ describe('useGeolocation', () => {
       status: 'granted',
       coords: { latitude: 36.3728, longitude: -94.2081 },
     });
+    // The 10s timeout routes a hanging position into the page's
+    // timeout→search fallback; maximumAge accepts a 5-minute-old fix.
+    expect(getCurrentPosition).toHaveBeenCalledWith(
+      expect.any(Function),
+      expect.any(Function),
+      { timeout: 10_000, maximumAge: 300_000 },
+    );
   });
 
   it('maps PERMISSION_DENIED (1) to "denied"', async () => {

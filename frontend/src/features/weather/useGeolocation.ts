@@ -58,6 +58,12 @@ export function useGeolocation(): { locate: () => Promise<GeolocationOutcome> } 
         (error) => {
           resolve({ status: 'failed', reason: reasonFor(error.code) });
         },
+        // timeout: a position that never arrives routes into the page's
+        // timeout→search fallback after 10s instead of hanging the button.
+        // maximumAge 5 min: for a weather screen a fix up to five minutes
+        // old is fresh enough — accept a cached position rather than
+        // making the user wait for a fresh one.
+        { timeout: 10_000, maximumAge: 300_000 },
       );
     });
   }, []);

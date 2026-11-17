@@ -122,6 +122,59 @@ describe('LocationSearch', () => {
     expect(input).toHaveValue('benton');
   });
 
+  it('keyboard: ArrowUp moves back (clamped at the first) and reopens at the last after Escape', async () => {
+    const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
+    const onSelect = vi.fn();
+    searchMock.mockResolvedValue(results);
+
+    render(<LocationSearch onSelect={onSelect} />);
+    const input = screen.getByRole('combobox', { name: INPUT_NAME });
+
+    await user.type(input, 'benton');
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+
+    const options = screen.getAllByRole('option');
+
+    await user.keyboard('{ArrowDown}');
+    expect(options[0]).toHaveAttribute('aria-selected', 'true');
+    await user.keyboard('{ArrowDown}');
+    expect(options[1]).toHaveAttribute('aria-selected', 'true');
+    await user.keyboard('{ArrowUp}');
+    // Clamped: never past the first option.
+    expect(options[0]).toHaveAttribute('aria-selected', 'true');
+
+    // Escape closes; ArrowUp reopens with the LAST option active.
+    await user.keyboard('{Escape}');
+    await user.keyboard('{ArrowUp}');
+    const reopened = screen.getAllByRole('option');
+    expect(reopened[reopened.length - 1]).toHaveAttribute('aria-selected', 'true');
+    expect(input).toHaveAttribute(
+      'aria-activedescendant',
+      reopened[reopened.length - 1].id,
+    );
+  });
+
+  it('keyboard: Enter with no arrow-key movement picks the first option', async () => {
+    const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
+    const onSelect = vi.fn();
+    searchMock.mockResolvedValue(results);
+
+    render(<LocationSearch onSelect={onSelect} />);
+    const input = screen.getByRole('combobox', { name: INPUT_NAME });
+
+    await user.type(input, 'benton');
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+
+    await user.keyboard('{Enter}');
+
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(results[0]);
+  });
+
   it('picks an option by click and hands it to onSelect', async () => {
     const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
     const onSelect = vi.fn();

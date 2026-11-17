@@ -1188,7 +1188,11 @@ a:focus-visible,
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: minmax(4.5rem, 1fr);
-    overflow-x: visible;
+    /* Still scrollable: up to 24 hourly periods (a post-midnight fetch) is
+       wider than any container — the grid renders as many even columns as
+       fit and scrolls for the rest. `visible` here would paint the overflow
+       past the container and give the PAGE a horizontal scrollbar. */
+    overflow-x: auto;
   }
 }
 

@@ -701,3 +701,49 @@ forever. Fixed shape:
   (`SEARCH_NOTES`), and a 422 `DOMAIN_UNSUPPORTED_LOCATION` reuses the
   search phase with the server's safe message as the note — search is
   never a dead end.
+
+## 2026-11-17 - Weather UI review fixes (Task 12)
+
+Corrections to the Task 12 entry above, plus choices locked in review:
+
+- **Correction: the Task 12 entry overstated "every value from the token
+  block".** The weather CSS additions contain no raw colors or shadows, but
+  raw LAYOUT lengths do exist as deliberate glue: the 4rem hero icon box,
+  the 4.5rem minimum hourly column, and the 0.125rem/0.5rem severity-pill
+  padding. The token-only rule holds for colors/shadows; Task 14's stylelint
+  should scope "no raw values" to colors accordingly.
+- **The desktop hourly strip stays scrollable (`overflow-x: auto`, not
+  `visible`).** The original 992px rule turned the overflow off, but the
+  backend can serve up to 24 hourly periods (a post-midnight fetch), and a
+  ~1900px strip painted past the container gives the PAGE a horizontal
+  scrollbar. The grid keeps its even one-row shape when the periods fit and
+  scrolls only when they must - design.md 8's "horizontally scrollable
+  hourly strip" now holds at every width.
+- **The error toast grows a secondary escape: "Search for a different
+  location"** - `search` phase with NO notice, keeping the primary
+  Retry-same-coords action. An upstream failure should not trap the user
+  in a retry loop against a location they may want to abandon; the escape
+  is the same fallback every other failure path lands on.
+- **ErrorBoundary Retry remounts the slot at its INITIAL state and
+  deliberately does NOT auto-refetch.** A retried WeatherPage mounts at
+  `idle` - no geolocation prompt (it only ever fires on explicit user
+  action, design.md 7) and no report fetch. Auto-refetching on retry would
+  build a crash loop (crash -> refetch -> crash) whenever the crash is
+  caused by report content; Task 13 must not "fix" Retry into a refetch
+  either - the no-op IS the loop avoidance.
+- **`useGeolocation` passes `{ timeout: 10000, maximumAge: 300000 }`.** The
+  10s timeout routes a hanging position into the already-implemented
+  timeout-to-search fallback instead of leaving the button in its loading
+  state forever; the 5-minute maximumAge accepts a cached fix because a
+  weather screen does not need sub-minute location freshness, and asking
+  the OS for a fresh fix costs the user waiting.
+- **The alert `severity` doc now states the real vocabulary.** The field is
+  the NWS feed's CAP severity (`properties.severity`) passed through
+  verbatim - "Extreme"/"Severe"/"Moderate"/"Minor"/"Unknown", empty string
+  when the feed omits it - NOT the event names ("Watch"/"Warning") the
+  first draft's comment suggested. Test fixtures aligned to the real
+  vocabulary; `title` remains the event name.
+- **A dead NWS icon URL hides itself instead of painting a broken-image
+  artifact** (`onError` -> local state, keyed by `src` so a NEW icon URL
+  remounts fresh while a previously failed URL stays hidden); the condition
+  text still carries the meaning.

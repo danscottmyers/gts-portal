@@ -14,7 +14,9 @@ import { fetchWeatherToday, type WeatherReportDto } from './weatherApi';
  *                                 search ◀──(DOMAIN_UNSUPPORTED_LOCATION)┘
  *                                   │ (pick)            ▲
  *                                   └──▶ loading ───────┘ (any other failure
- *                                                        → error toast + Retry)
+ *                                                        → error toast with
+ *                                                        Retry-same-coords or
+ *                                                        escape-to-search)
  *
  * Geolocation fires ONLY from the button click — never on page load. A
  * non-granted outcome (or a 422 from the report fetch) falls to the search
@@ -142,6 +144,13 @@ export function WeatherPage() {
           <div className="ads-toast__actions">
             <button type="button" className="ads-btn ads-btn--secondary" onClick={retry}>
               Retry
+            </button>
+            <button
+              type="button"
+              className="ads-btn ads-btn--secondary"
+              onClick={() => setPhase({ kind: 'search', notice: null })}
+            >
+              Search for a different location
             </button>
           </div>
         </div>

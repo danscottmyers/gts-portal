@@ -42,7 +42,10 @@ export interface HourlyPointDto {
 
 /** One alert banner. */
 export interface WeatherAlertDto {
-  /** NWS severity word, e.g. "Watch", "Warning", "Advisory". */
+  /** CAP severity word passed through VERBATIM from the NWS feed's
+      `properties.severity` (NwsClient maps it 1:1, empty string when the
+      feed omits it): "Extreme", "Severe", "Moderate", "Minor", "Unknown".
+      NOT the NWS event name — that is `title` ("Flood Watch", …). */
   severity: string;
   /** NWS event name — the backend's dedup key and the UI's dismissal key. */
   title: string;

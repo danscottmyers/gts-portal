@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../../lib/api';
@@ -293,5 +293,147 @@ describe('WeatherPage', () => {
     // Not the toast treatment — an inline notice above a usable search.
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+
+  it('error phase: "Search for a different location" escapes to the search fallback without refetching', async () => {
+    stubGeolocation().mockImplementation((success: SuccessCallback) => {
+      success(fakePosition());
+    });
+    fetchTodayMock.mockRejectedValue(
+      new ApiError({
+        status: 502,
+        code: 'UPSTREAM_UNAVAILABLE',
+        message: "We're having trouble connecting to our services. Please try again in a moment.",
+      }),
+    );
+    const user = userEvent.setup();
+
+    render(<WeatherPage />);
+    await user.click(screen.getByRole('button', { name: 'Use my location' }));
+
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(fetchTodayMock).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'Search for a different location' }));
+
+    // Escaped to a fresh, notice-less search; the failed fetch was NOT retried.
+    expect(
+      await screen.findByRole('combobox', { name: 'Search for a location' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('weather-search-note')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(fetchTodayMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('after a DOMAIN error the search fallback swaps coordinates on the next pick', async () => {
+    stubGeolocation().mockImplementation(
+      (_success: SuccessCallback, failure: ErrorCallback) => {
+        failure(fakeError(1)); // denied → search
+      },
+    );
+    searchMock.mockResolvedValue([
+      { label: 'Bentonville, AR', lat: 36.3728, lon: -94.2081 },
+      { label: 'Rogers, AR', lat: 36.332, lon: -94.1185 },
+    ]);
+    fetchTodayMock
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: 'DOMAIN_UNSUPPORTED_LOCATION',
+          message: 'Weather is available for U.S. locations only.',
+        }),
+      )
+      .mockResolvedValueOnce(report({ locationLabel: 'Rogers, AR' }));
+    const user = userEvent.setup();
+
+    render(<WeatherPage />);
+    await user.click(screen.getByRole('button', { name: 'Use my location' }));
+
+    const input = await screen.findByRole('combobox', { name: 'Search for a location' });
+    await user.type(input, 'ar');
+    await user.click(await screen.findByRole('option', { name: 'Bentonville, AR' }));
+
+    // First pick lands in the unsupported-location notice…
+    expect(await screen.findByTestId('weather-search-note')).toHaveTextContent(
+      'Weather is available for U.S. locations only.',
+    );
+    expect(fetchTodayMock).toHaveBeenCalledTimes(1);
+    expect(fetchTodayMock).toHaveBeenNthCalledWith(1, 36.3728, -94.2081);
+
+    // …and the fallback is a usable path, not a dead end: search again and
+    // pick a different result — the fetch swaps to the new coordinates.
+    const secondInput = await screen.findByRole('combobox', { name: 'Search for a location' });
+    await user.type(secondInput, 'ar');
+    await user.click(await screen.findByRole('option', { name: 'Rogers, AR' }));
+
+    expect(fetchTodayMock).toHaveBeenCalledTimes(2);
+    expect(fetchTodayMock).toHaveBeenLastCalledWith(36.332, -94.1185);
+    expect(
+      await screen.findByRole('heading', { name: 'Rogers, AR', level: 1 }),
+    ).toBeInTheDocument();
+  });
+
+  it('drops a stale report response when two fetches overlap (double-tap race)', async () => {
+    const COORDS_A = { latitude: 36.3728, longitude: -94.2081 };
+    const COORDS_B = { latitude: 36.332, longitude: -94.1185 };
+    const successes: SuccessCallback[] = [];
+    const getCurrentPosition = stubGeolocation();
+    getCurrentPosition.mockImplementation((success: SuccessCallback) => {
+      successes.push(success);
+    });
+    // Fetch START order follows the RESOLUTION order of the two geolocation
+    // promises, not the tap order — the labels below are assigned after the
+    // resolutions: whichever loadReport ran LAST is the survivor.
+    let releaseStale!: (value: WeatherReportDto) => void;
+    let releaseCurrent!: (value: WeatherReportDto) => void;
+    fetchTodayMock
+      .mockImplementationOnce(
+        () => new Promise<WeatherReportDto>((resolve) => (releaseStale = resolve)),
+      )
+      .mockImplementationOnce(
+        () => new Promise<WeatherReportDto>((resolve) => (releaseCurrent = resolve)),
+      );
+
+    render(<WeatherPage />);
+    const button = screen.getByRole('button', { name: 'Use my location' });
+    // A double-tap that lands before the loading class commits fires the
+    // geolocation seam twice — the sequence guard's exact scenario.
+    // fireEvent (not userEvent) deliberately bypasses the committed
+    // pointer-events:none guard so the race is drivable at all.
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(getCurrentPosition).toHaveBeenCalledTimes(2);
+    expect(fetchTodayMock).not.toHaveBeenCalled(); // neither position has resolved
+
+    // The SECOND tap's position resolves first, starting a fetch for B…
+    await act(async () => {
+      successes[1]({ coords: COORDS_B } as GeolocationPosition);
+    });
+    // …then the FIRST tap resolves, starting a NEWER fetch for A.
+    await act(async () => {
+      successes[0]({ coords: COORDS_A } as GeolocationPosition);
+    });
+
+    expect(fetchTodayMock).toHaveBeenCalledTimes(2);
+    // Call 1 = coords B (stale the moment call 2 started); call 2 = coords A
+    // — the newest request, which the guard must crown.
+    expect(fetchTodayMock).toHaveBeenNthCalledWith(1, COORDS_B.latitude, COORDS_B.longitude);
+    expect(fetchTodayMock).toHaveBeenNthCalledWith(2, COORDS_A.latitude, COORDS_A.longitude);
+
+    // The newest fetch resolves first — its report wins…
+    await act(async () => {
+      releaseCurrent(report({ locationLabel: 'Bentonville, AR' }));
+    });
+    expect(screen.getByRole('heading', { name: 'Bentonville, AR', level: 1 })).toBeInTheDocument();
+
+    // …and the STALE resolution (coords B) is dropped, never painted.
+    await act(async () => {
+      releaseStale(report({ locationLabel: 'Rogers, AR' }));
+    });
+    expect(screen.getByRole('heading', { name: 'Bentonville, AR', level: 1 })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: 'Rogers, AR', level: 1 }),
+    ).not.toBeInTheDocument();
   });
 });
