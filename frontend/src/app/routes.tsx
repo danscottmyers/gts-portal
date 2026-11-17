@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Route, Routes, Link } from 'react-router-dom';
 import { HomePage } from '../features/home/HomePage';
 import { requireRegistryEntry, type SubAppEntry } from '../features/registry';
+import { RoleAdminPage } from '../features/role-admin/RoleAdminPage';
 import { WeatherPage } from '../features/weather/WeatherPage';
 import { PermissionsProvider } from '../lib/permissions';
 import { AuthProvider } from './AuthProvider';
@@ -36,18 +37,6 @@ function guardedScreen(entry: SubAppEntry, screen: ReactNode): ReactNode {
     <PermissionGuard subAppKey={entry.key} minimum={entry.guard.minimum}>
       {screen}
     </PermissionGuard>
-  );
-}
-
-/** TODO(Task 13): the real Role Admin screen replaces this placeholder. */
-function RoleAdminPagePlaceholder() {
-  return (
-    <main className="ads-container">
-      <h1 className="ads-heading ads-heading--h1">Role Admin</h1>
-      <p className="ads-text ads-text--secondary">
-        Role admin placeholder — the screen arrives in Task 13.
-      </p>
-    </main>
   );
 }
 
@@ -95,7 +84,7 @@ export function AppRoutes() {
                   title="Role Admin isn't available right now"
                   message="The Role Admin screen hit an unexpected problem. Try again — if it keeps happening, check back later."
                 >
-                  {guardedScreen(roleAdminEntry, <RoleAdminPagePlaceholder />)}
+                  {guardedScreen(roleAdminEntry, <RoleAdminPage />)}
                 </ErrorBoundary>
               }
             />

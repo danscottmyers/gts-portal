@@ -747,3 +747,94 @@ Corrections to the Task 12 entry above, plus choices locked in review:
   artifact** (`onError` -> local state, keyed by `src` so a NEW icon URL
   remounts fresh while a previously failed URL stays hidden); the condition
   text still carries the meaning.
+
+## 2026-11-17 - Role Admin screen: picker scoping, optimistic mutations, DELETE-only revocation (Task 13)
+
+The iteration-one UI's last screen. Where it diverges from, or locks in,
+the plan's sketch:
+
+- **The picker's scoping reads the `/subapps` RESPONSE, not the `/me`
+  context.** An option appears when `myRole === 'admin'` OR the response's
+  own `isPortalAdmin` is true (a portal admin may administer every enabled
+  sub-app, including ones where their `myRole` is null/viewer - their badge
+  there reads "Portal Admin", the same presentation rule as Home's cards).
+  The route guard (`adminOfAny`) guarantees a non-portal admin arrives
+  holding at least one 'admin' role; the empty-picker card is purely
+  defensive (e.g. a portal admin when NO sub-app is enabled, or a
+  mid-session revocation the guard has not caught up with). Selection is
+  local state with a DERIVED default (the first option when the picked key
+  is absent from a refreshed options list), not a URL param - the screen is
+  one picker + one list deep, and a URL contract would buy nothing.
+- **Revocation is the two-step inline confirm, Escape-reset.** First click
+  arms (accessible name becomes "Confirm revoke <sub>", `aria-pressed`
+  announces the armed state); the second click fires DELETE. The pinned
+  reset rule is ESCAPE on the armed button (focus is already there after
+  the click) - no blur and no timeout, which would fight a user
+  mid-decision or linger armed indefinitely. One row is armed at a time
+  (single `confirmUserSub` in the page), and any roles reload drops it.
+  The revoke button is a default-size `ads-btn--danger` (44px), NOT `--sm`
+  (36px) - the 44px target rule outranks the denser look on mobile.
+- **DELETE only.** The recorded Task 7 contract killed PUT-null; the
+  screen never sends a null role. Revoke is optimistic (row gone on the
+  confirm click) and success does no reconciliation - idempotent DELETE,
+  envelope `data: null`.
+- **Optimistic grant settles on the server's returned row.** The PUT's
+  response replaces the optimistic entry because the server is
+  authoritative (a concurrent admin's write can win the race); the test
+  pins this by having the mock return a DIFFERENT role than was sent. An
+  already-listed userSub updates its row in place (the PUT upserts; the UI
+  must not duplicate). Client validation (blank; > 64 chars, mirroring the
+  server's rule) short-circuits with an inline error and never hits the
+  network. The input clears only on a settled grant; the role radio keeps
+  the admin's last choice.
+- **Mutations carry a fetch-generation guard, not just a seq guard.** The
+  roles list fetch is seq-guarded like WeatherPage's. A mutation captures
+  that seq at start and writes state at settle ONLY if no newer roles load
+  began - a sub-app switch or Retry during an in-flight grant must not be
+  clobbered by the mutation's optimistic/settled list (the toast still
+  reports the outcome either way). Mutations also serialize on a
+  `mutationPending` flag (grant + every revoke button disable), which is
+  simpler and honest: one role change in flight at a time.
+- **One toast, per-status action, cleared on the next activity.** 403 ->
+  server message + "Back to home" (permissions changed mid-session; every
+  further call fails the same way). 404 -> server message + an AUTOMATIC
+  picker re-fetch (the screen's picker is stale relative to the registry),
+  plus a manual "Refresh sub-apps" button; the auto re-fetch is bounded to
+  ONCE per key (`lastNotFoundKey`, cleared by the next successful roles
+  load) because if the rebuilt picker still lists the 404ing key - a
+  registry inconsistency the real backend cannot produce, both endpoints
+  read the same registry - refetching on every failure would spin forever.
+  Anything else (network/500/401) -> server message + Retry, which
+  re-fetches the roles list. The dismissal rule pinned in tests: ANY new
+  activity (a roles load or a mutation starting) clears the toast; it
+  never auto-expires.
+- **`userSub` is rendered as a monospace `<code>` that WRAPS
+  (`overflow-wrap: anywhere`), not an ellipsis.** An admin revoking by
+  identifier must be able to read all of it; ellipsis would hide the very
+  characters that distinguish two grants. The grant form's label is
+  "User ID (Keycloak sub claim)" and its helper text spells out the WHY
+  (a username would create a grant that never matches the target's token)
+  - the recorded contract made this the one thing the screen must not
+  leave ambiguous.
+- **CSS additions: one `ads-role-admin` block (layout glue only).**
+  `__picker`/`__picker-option` (+`--selected`: primary-soft surface +
+  primary border, chosen over inventing a selected-button variant),
+  `__roles`/`__role-row`/`__user-sub` (monospace + wrap), `__form`/
+  `__field`/`__label`, and `__role-options`/`__legend`/`__role-option`
+  (fieldset reset, 44px labels, `accent-color` from the primary token).
+  One REUSE worth noting: the grant input takes `ads-combobox__input`
+  because the local ads.css ships no generic text-input block - that class
+  IS the text-input style (44px target, 16px mobile font); renaming it is
+  a Task 14 cleanup candidate, not a new class.
+- **ErrorBoundary Retry still remounts at the initial state.** The page's
+  mount fetch (picker) is initial data loading like Home's, not the
+  forbidden auto-refetch: the boundary's Retry re-mounts a fresh screen,
+  and nothing anywhere retries a failed fetch WITHOUT user action (every
+  Retry lives on a toast the user clicks).
+- **Test-stability note for the two-stage fetch:** the roles fetch fires
+  from an effect that depends on the picker's completion, so tests must
+  await the roles stage (skeleton/empty-note/row) before asserting on it -
+  a test that stops observing between the two stages can let the effect
+  flush after afterEach's mockReset (observed as an intermittent
+  unimplemented-mock TypeError). The suite ran 10 consecutive clean passes
+  after pinning that.

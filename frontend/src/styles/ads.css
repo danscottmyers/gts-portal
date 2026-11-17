@@ -1238,6 +1238,131 @@ a:focus-visible,
 }
 
 /* --------------------------------------------------------------------------
+   Role Admin (Task 13) — screen layout glue over the shared primitives
+   (design.md §8: "no bespoke CSS beyond layout glue"). Tokens only; BEM.
+   Additions documented in docs/decision-log-addendum.md.
+   -------------------------------------------------------------------------- */
+
+/* Stacked sections under the page heading */
+.ads-role-admin {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ads-space-3);
+  margin-block-start: var(--ads-space-2);
+}
+
+/* Sub-app picker — full-width selectable buttons: name left, role badge
+   right. Selected state pairs the primary-soft surface with the primary
+   border (on-surface text on primary-soft ~15:1 AA). */
+.ads-role-admin__picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ads-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ads-role-admin__picker-option {
+  justify-content: space-between;
+  width: 100%;
+  text-align: start;
+}
+
+.ads-role-admin__picker-option--selected,
+.ads-role-admin__picker-option--selected:hover:not(:disabled),
+.ads-role-admin__picker-option--selected:active:not(:disabled) {
+  background: var(--ads-color-primary-soft);
+  border-color: var(--ads-color-primary);
+}
+
+/* Assignments — one explicit grant per row: the Keycloak sub, the role
+   badge, and the revoke control. The sub wraps (never ellipsizes): an
+   admin revoking by identifier must be able to read all of it. */
+.ads-role-admin__roles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ads-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ads-role-admin__role-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ads-space-1) var(--ads-space-2);
+  min-height: 44px;
+  padding: var(--ads-space-05) var(--ads-space-2);
+  background: var(--ads-color-surface);
+  border: 1px solid var(--ads-color-border);
+  border-radius: var(--ads-radius-md);
+}
+
+.ads-role-admin__user-sub {
+  flex: 1 1 12rem;
+  min-width: 0;
+  margin: 0;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, 'Courier New', monospace;
+  font-size: var(--ads-text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* Grant form — the sub-claim input reuses the design system's text-input
+   styling (ads-combobox__input: 44px target, 16px font on mobile). */
+.ads-role-admin__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ads-space-2);
+  max-width: 28rem;
+}
+
+.ads-role-admin__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ads-space-05);
+}
+
+.ads-role-admin__label {
+  font-size: var(--ads-text-sm);
+  font-weight: 600;
+  color: var(--ads-color-text-secondary);
+}
+
+/* Role radios — fieldset reset; each option keeps the 44px target and the
+   radio's accent uses the primary token. */
+.ads-role-admin__role-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ads-space-1) var(--ads-space-3);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ads-role-admin__legend {
+  padding: 0;
+  font-size: var(--ads-text-sm);
+  font-weight: 600;
+  color: var(--ads-color-text-secondary);
+}
+
+.ads-role-admin__role-option {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ads-space-1);
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.ads-role-admin__role-option input[type='radio'] {
+  width: 1.25rem;
+  height: 1.25rem;
+  accent-color: var(--ads-color-primary);
+}
+
+/* --------------------------------------------------------------------------
    Utilities
    -------------------------------------------------------------------------- */
 

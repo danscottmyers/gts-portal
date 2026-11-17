@@ -9,6 +9,7 @@ import { AppRoutes } from '../routes';
 import { PortalShell } from '../PortalShell';
 import { useAuth } from '../AuthProvider';
 import { fetchSubApps } from '../../features/home/homeApi';
+import { fetchRoles } from '../../features/role-admin/roleAdminApi';
 import {
   PermissionsProvider,
   resetPermissionsCache,
@@ -37,8 +38,14 @@ vi.mock('../../features/home/homeApi', async (importOriginal) => {
   return { ...actual, fetchSubApps: vi.fn() };
 });
 
+vi.mock('../../features/role-admin/roleAdminApi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../features/role-admin/roleAdminApi')>();
+  return { ...actual, fetchRoles: vi.fn(), grantRole: vi.fn(), revokeRole: vi.fn() };
+});
+
 const apiFetchMock = vi.mocked(apiFetch);
 const fetchSubAppsMock = vi.mocked(fetchSubApps);
+const fetchRolesMock = vi.mocked(fetchRoles);
 const useAuthMock = vi.mocked(useAuth);
 
 function makeAuth(overrides: Partial<AuthContextProps> = {}): AuthContextProps {
@@ -74,6 +81,7 @@ beforeEach(() => {
 afterEach(() => {
   apiFetchMock.mockReset();
   fetchSubAppsMock.mockReset();
+  fetchRolesMock.mockReset();
   useAuthMock.mockReset();
   resetPermissionsCache();
 });
@@ -260,8 +268,17 @@ describe('PortalShell', () => {
   // least one sub-app — the backend authorizes portal admins OR sub-app
   // admins for role management (RequireSubAppAdminExtensions).
 
-  it('renders the Role Admin placeholder for a sub-app admin (admin on weather only)', async () => {
+  it('renders the Role Admin screen for a sub-app admin (admin on weather only)', async () => {
     apiFetchMock.mockResolvedValue(me({ roles: [{ subAppKey: 'weather', role: 'admin' }] }));
+    fetchSubAppsMock.mockResolvedValue({
+      isPortalAdmin: false,
+      subApps: [
+        { key: 'weather', name: 'Weather', icon: null, route: '/weather', myRole: 'admin' },
+      ],
+    });
+    fetchRolesMock.mockResolvedValue([]);
+
+    fetchRolesMock.mockResolvedValue([]);
 
     render(
       <MemoryRouter initialEntries={['/role-admin']}>
@@ -269,9 +286,13 @@ describe('PortalShell', () => {
       </MemoryRouter>,
     );
 
-    expect(
-      await screen.findByText('Role admin placeholder — the screen arrives in Task 13.'),
-    ).toBeInTheDocument();
+    // The real screen (Task 13) — picker scoped to weather, roles section mounted.
+    expect(await screen.findByTestId('role-admin-option-weather')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Weather roles', level: 2 })).toBeInTheDocument();
+    // Settle the roles stage before asserting the fetch: it fires from an
+    // effect that depends on the picker's completion.
+    await screen.findByTestId('role-admin-roles-empty');
+    expect(fetchRolesMock).toHaveBeenCalledWith('weather');
     // The nav link follows the same rule.
     expect(screen.getByRole('link', { name: 'Role Admin' })).toBeInTheDocument();
   });
@@ -286,12 +307,25 @@ describe('PortalShell', () => {
     );
 
     expect(await screen.findByText('Access restricted')).toBeInTheDocument();
-    expect(screen.queryByText(/Role admin placeholder/)).not.toBeInTheDocument();
+    // The screen itself never mounts — no picker, no roles fetch.
+    expect(screen.queryByTestId('role-admin-option-weather')).not.toBeInTheDocument();
+    expect(fetchRolesMock).not.toHaveBeenCalled();
     expect(screen.queryByRole('link', { name: 'Role Admin' })).not.toBeInTheDocument();
   });
 
-  it('renders the Role Admin placeholder for a portal admin', async () => {
+  it('renders the Role Admin screen for a portal admin', async () => {
     apiFetchMock.mockResolvedValue(me({ isPortalAdmin: true, roles: [] }));
+    // A portal admin sees every enabled sub-app, including one where their
+    // own myRole is null (the picker's isPortalAdmin scoping).
+    fetchSubAppsMock.mockResolvedValue({
+      isPortalAdmin: true,
+      subApps: [
+        { key: 'weather', name: 'Weather', icon: null, route: '/weather', myRole: null },
+      ],
+    });
+    fetchRolesMock.mockResolvedValue([]);
+
+    fetchRolesMock.mockResolvedValue([]);
 
     render(
       <MemoryRouter initialEntries={['/role-admin']}>
@@ -299,9 +333,11 @@ describe('PortalShell', () => {
       </MemoryRouter>,
     );
 
-    expect(
-      await screen.findByText('Role admin placeholder — the screen arrives in Task 13.'),
-    ).toBeInTheDocument();
+    expect(await screen.findByTestId('role-admin-option-weather')).toBeInTheDocument();
+    expect(screen.getByTestId('role-admin-option-weather')).toHaveTextContent('Portal Admin');
+    expect(screen.getByRole('heading', { name: 'Weather roles', level: 2 })).toBeInTheDocument();
+    // Settle the roles stage (same reasoning as the sub-app-admin test).
+    expect(await screen.findByTestId('role-admin-roles-empty')).toBeInTheDocument();
   });
 
   it('renders the 404 page under the shell for unknown paths', async () => {
