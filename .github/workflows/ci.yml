@@ -99,15 +99,37 @@ jobs:
         uses: actions/checkout@v7
 
       # Node 24 — matches the local development runtime (v24.22.1).
+      #
+      # npm registry auth: every "resolved" URL in frontend/package-lock.json
+      # points at the Ashley Artifactory npm feed (ashley-npm), which requires
+      # auth — an anonymous request 401s. registry-url makes setup-node write
+      # an _authToken entry for that registry into the runner's ~/.npmrc, and
+      # npm ci consumes it from NODE_AUTH_TOKEN on the install step below.
+      # Do NOT regenerate the lockfile against public npmjs.org — the org
+      # feed is the supply-chain policy (decision log, 2026-11-17).
+      #
+      # PREREQUISITE (ops, owned by whoever pushes this repo to GitHub): the
+      # ARTIFACTORY_NPM_TOKEN secret — an Artifactory identity token with
+      # npm read scope — must be configured as a repository secret BEFORE
+      # the first CI run. Without it every package install 401s and the
+      # frontend job fails.
       - name: Setup Node 24
         uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+          registry-url: 'https://ashleyfurniture.jfrog.io/artifactory/api/npm/ashley-npm/'
 
+      # NODE_AUTH_TOKEN is read by the _authToken entry setup-node wrote for
+      # the ashley-npm registry (see the Setup Node 24 comment above).
       - name: Install (npm ci)
         run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.ARTIFACTORY_NPM_TOKEN }}
+
+      - name: Lint (oxlint)
+        run: npm run lint
 
       # Thresholds live in vite.config.ts (coverage.thresholds): a floor
       # violation exits non-zero and fails the job.

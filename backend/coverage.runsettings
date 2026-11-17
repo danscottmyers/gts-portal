@@ -22,8 +22,6 @@
                3. The design-time factory is IDE bootstrap glue (dotnet ef
                   tooling), never an application code path. -->
           <Exclude>[*Tests]*,[Portal.Core]Portal.Core.Migrations*,[Portal.Core]Portal.Core.Data.PortalDbContextFactory</Exclude>
-          <ThresholdType>line,branch,method</ThresholdType>
-          <ThresholdStat>total</ThresholdStat>
         </Configuration>
       </DataCollector>
     </DataCollectors>

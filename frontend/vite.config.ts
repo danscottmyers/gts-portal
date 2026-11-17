@@ -32,7 +32,7 @@ export default defineConfig({
       include: ['src/**/*.{ts,tsx}'],
       // Test infrastructure only. main.tsx is the createRoot bootstrap (no
       // logic to measure); routes.tsx/App.tsx/oidc.ts stay IN and are covered
-      // by routes.test.tsx / oidc.test.ts.
+      // by App.test.tsx / oidc.test.ts.
       exclude: ['src/**/*.test.{ts,tsx}', 'src/test/**', 'src/main.tsx', 'src/vite-env.d.ts'],
       // text prints the per-file table into the CI log; html is uploaded as
       // the PR coverage artifact.

@@ -28,7 +28,10 @@
 
 .PARAMETER ReportsPath
     A directory (searched recursively) or a glob pattern for the
-    coverage.cobertura.xml files.
+    coverage.cobertura.xml files. RELATIVE paths resolve against the
+    repository root (the parent of this script's scripts/ directory), so the
+    script behaves identically from any working directory; absolute paths
+    pass through unchanged.
 
 .PARAMETER MinLines
     Floor for statements/lines. Default 80.
@@ -58,6 +61,14 @@ param(
     )
 )
 
+# Resolve a RELATIVE -ReportsPath against the repo root (the parent of this
+# script's scripts/ directory), not the caller's current directory - CI and
+# local invocations may start anywhere. Absolute paths pass through unchanged.
+$repoRoot = Split-Path -Parent $PSScriptRoot
+if (-not [System.IO.Path]::IsPathRooted($ReportsPath)) {
+    $ReportsPath = Join-Path $repoRoot $ReportsPath
+}
+
 $ErrorActionPreference = 'Stop'
 
 if (Test-Path $ReportsPath -PathType Container) {
@@ -68,7 +79,12 @@ else {
 }
 
 if (-not $reports -or @($reports).Count -eq 0) {
-    Write-Error "No coverage.cobertura.xml reports found under '$ReportsPath'."
+    # -ErrorAction Continue is an explicit per-cmdlet override of the
+    # script-wide 'Stop' preference: with plain Write-Error the script would
+    # terminate (empirically exit 1) BEFORE the exit below ran, and the
+    # misconfiguration contract could never hold. Exit-code contract:
+    # 0 = floors met, 1 = a floor was missed, 2 = misconfiguration/no reports.
+    Write-Error "No coverage.cobertura.xml reports found under '$ReportsPath'." -ErrorAction Continue
     exit 2
 }
 

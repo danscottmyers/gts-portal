@@ -1016,3 +1016,68 @@ Corrections from the Task 13 code review. Choices locked here:
   the auth test scope, THEN add the 95% gate to the checker for exactly
   those patterns. Recorded here so the gap is a tracked follow-up, not a
   silent acceptance.
+
+## 2026-11-17 - CI review fixes: npm registry auth, checker exit codes (Task 15)
+
+Corrections from the Task 15 code review:
+
+- **npm registry auth is now wired for the CI frontend job — the org feed
+  is auth-required.** Every `resolved` URL in `frontend/package-lock.json`
+  points at `ashleyfurniture.jfrog.io/artifactory/api/npm/ashley-npm/`
+  (verified: that is the only registry host in the lockfile), and an
+  anonymous request to that feed 401s. `actions/setup-node@v7` now runs
+  with `registry-url: 'https://ashleyfurniture.jfrog.io/artifactory/api/npm/ashley-npm/'`
+  — setup-node writes an `_authToken` entry for that registry into the
+  runner's `~/.npmrc` — and the `npm ci` step carries
+  `NODE_AUTH_TOKEN: ${{ secrets.ARTIFACTORY_NPM_TOKEN }}`. PREREQUISITE
+  (ops, owned by whoever pushes this repo to GitHub): `ARTIFACTORY_NPM_TOKEN`
+  — an Artifactory identity token with npm read scope — must be configured
+  as a repository secret BEFORE the first CI run; without it every package
+  install 401s and the frontend job fails. Switching the lockfile to public
+  npmjs.org was REJECTED: the org feed is the supply-chain policy, and the
+  local development `~/.npmrc` already resolves everything through it.
+- **A committed `frontend/.npmrc` was considered and deliberately SKIPPED.**
+  The development `~/.npmrc` already pins
+  `registry=https://ashleyfurniture.jfrog.io/artifactory/api/npm/ashley-npm/`
+  globally (with the token — tokens NEVER go in committed files), and
+  `npm ci` fetches tarballs from the lockfile's resolved URLs regardless of
+  any `registry` setting, so a project `.npmrc` would add nothing locally
+  while risking devs whose user-level config authenticates by a different
+  mechanism (an unscoped `_auth`, a different virtual-repo path, a mirror):
+  a project-level `registry=` overrides their user-level setting and their
+  auth may not follow the new URL. CI is covered by setup-node's
+  `registry-url` instead; `npm ci` re-verified working locally after the
+  decision. This entry is the record of that choice.
+- **`check-coverage.ps1`'s exit-2 path was dead code — fixed.** The script
+  sets `$ErrorActionPreference = 'Stop'`, under which `Write-Error`
+  terminates (empirically exit 1) BEFORE `exit 2` ran, so the intended
+  contract — 0 pass / 1 gate failed / 2 misconfiguration — could never
+  produce a 2 for "no reports". The no-reports `Write-Error` now carries
+  `-ErrorAction Continue` (an explicit per-cmdlet override beats the
+  preference variable), the message is still written, and control reaches
+  `exit 2`. All three exit codes re-verified locally (PASS at the real
+  numbers, exit 1 at raised floors, exit 2 with an empty reports path).
+- **The checker now resolves a relative `-ReportsPath` against the repo
+  root** (`Split-Path -Parent $PSScriptRoot`), not the caller's working
+  directory, so `pwsh scripts/check-coverage.ps1 -ReportsPath backend/TestResults`
+  behaves identically from any cwd — a run started from `backend/` used to
+  look for `backend/backend/TestResults`. Absolute paths pass through
+  unchanged; documented in the script's `.PARAMETER ReportsPath`.
+- **`backend/coverage.runsettings` lost its dead `<ThresholdType>` /
+  `<ThresholdStat>` nodes.** With no `<Threshold>` value set they were a
+  no-op (coverlet's default threshold is 0), and the file header already
+  states thresholds are enforced by `scripts/check-coverage.ps1`.
+- **`vite.config.ts`'s coverage comment cited a nonexistent
+  `routes.test.tsx`;** the App→routes composition is covered by
+  `app/__tests__/App.test.tsx` (alongside `lib/oidc.test.ts`). Comment only.
+- **`vitest` is pinned EXACT (`5.1.0`)** to match `@vitest/coverage-v8`'s
+  existing exact pin — a floating vitest beside a pinned coverage provider
+  is the provider-version-mismatch trap on the next dependency refresh;
+  lockfile synced and the suite re-run (148/148).
+- **`npm run lint` (oxlint) joined the frontend CI job** between install
+  and the coverage run — oxlint exists locally and passes; the job's step
+  list now matches what the repo actually runs.
+- **Known follow-up: .NET 8 is past EOL (2026-11-10).** The design doc
+  pinned .NET 8, so the pipeline targeting 8.0.x remains deliberate; the
+  net8→net10 move (SDK, EF provider, any API delta) is a question for the
+  NEXT ci.yml touch — deliberately NOT migrated in this task.
