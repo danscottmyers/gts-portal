@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import type { ReactNode } from 'react';
+import type { AuthContextProps } from 'react-oidc-context';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, apiFetch } from './api';
 import {
@@ -12,13 +13,30 @@ import {
   type MeResponse,
 } from './permissions';
 import { PermissionGuard } from '../app/PermissionGuard';
+import { useAuth } from '../app/AuthProvider';
 
-// The guard reads auth state for its sign-in action. Mock OUR AuthProvider
-// (not react-oidc-context) so no UserManager is ever constructed here.
+// The provider and guard read auth state. Mock OUR AuthProvider (not
+// react-oidc-context) so no UserManager is ever constructed here, and keep
+// useAuth a vi.fn() so tests can drive isLoading/isAuthenticated through
+// the boot phases (see permissions.authgate.test.tsx for the race tests).
 vi.mock('../app/AuthProvider', () => ({
   AuthProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
-  useAuth: () => ({ signinRedirect: vi.fn() }),
+  useAuth: vi.fn(),
 }));
+
+/** Test stub of the auth context: only the members the portal consumes. */
+function makeAuth(
+  overrides: Partial<Pick<AuthContextProps, 'isLoading' | 'isAuthenticated'>> = {},
+): AuthContextProps {
+  return {
+    isLoading: true,
+    isAuthenticated: false,
+    signinRedirect: vi.fn(),
+    ...overrides,
+  } as unknown as AuthContextProps;
+}
+
+const useAuthMock = vi.mocked(useAuth);
 
 // Keep ApiError real (the provider checks instanceof), replace only apiFetch.
 vi.mock('./api', async (importOriginal) => {
@@ -40,10 +58,13 @@ const meResponse: MeResponse = {
 
 beforeEach(() => {
   resetPermissionsCache();
+  // Default: auth resolved and signed in — the fetch-ready phase.
+  useAuthMock.mockReturnValue(makeAuth({ isLoading: false, isAuthenticated: true }));
 });
 
 afterEach(() => {
   apiFetchMock.mockReset();
+  useAuthMock.mockReset();
 });
 
 describe('canAccess (role hierarchy admin > contributor > viewer)', () => {
@@ -83,12 +104,14 @@ describe('canAccess (role hierarchy admin > contributor > viewer)', () => {
 });
 
 function Probe() {
-  const { loading, error, me, isPortalAdmin, roles, can, reload } = usePermissions();
+  const { loading, unauthenticated, error, me, isPortalAdmin, roles, can, reload } =
+    usePermissions();
   return (
     <div>
       <div data-testid="loading">{String(loading)}</div>
+      <div data-testid="unauthenticated">{String(unauthenticated)}</div>
       <div data-testid="error">{error ? error.code : 'none'}</div>
-      <div data-testid="me">{me ? me.preferredUsername : 'none'}</div>
+      <div data-testid="me">{me ? (me.preferredUsername ?? '(no username)') : 'none'}</div>
       <div data-testid="isPortalAdmin">{String(isPortalAdmin)}</div>
       <div data-testid="roles">
         {[...roles.entries()].map(([key, role]) => `${key}:${role}`).join(',')}
@@ -165,6 +188,7 @@ describe('PermissionsProvider', () => {
   it('reload() drops the module cache and really refetches /me', async () => {
     const promoted: MeResponse = {
       ...meResponse,
+      preferredUsername: null, // backend serializes string? — exercise the null shape
       roles: [{ subAppKey: 'weather', role: 'admin' }],
     };
     apiFetchMock.mockResolvedValueOnce(meResponse).mockResolvedValueOnce(promoted);
@@ -177,6 +201,7 @@ describe('PermissionsProvider', () => {
 
     expect(await screen.findByTestId('roles')).toHaveTextContent('weather:viewer');
     await userEvent.click(screen.getByTestId('reload'));
+    expect(await screen.findByTestId('me')).toHaveTextContent('(no username)');
     expect(await screen.findByTestId('roles')).toHaveTextContent('weather:admin');
     expect(apiFetchMock).toHaveBeenCalledTimes(2);
   });
@@ -200,6 +225,25 @@ describe('PermissionGuard', () => {
 
     expect(screen.getByTestId('guard-loading')).toBeInTheDocument();
     expect(screen.queryByText('Protected content')).not.toBeInTheDocument();
+  });
+
+  it('renders the sign-in overlay for an explicitly unauthenticated session (no fetch, not an error)', () => {
+    useAuthMock.mockReturnValue(makeAuth({ isLoading: false, isAuthenticated: false }));
+    // If the provider wrongly fetched, this never-settling promise would hang.
+    apiFetchMock.mockReturnValue(new Promise<never>(() => {}));
+
+    renderGuard(
+      <PermissionsProvider>
+        <PermissionGuard subAppKey="weather">
+          <p>Protected content</p>
+        </PermissionGuard>
+      </PermissionsProvider>,
+    );
+
+    expect(screen.getByText('Sign in required')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+    expect(screen.queryByText('Protected content')).not.toBeInTheDocument();
+    expect(apiFetchMock).not.toHaveBeenCalled();
   });
 
   it('renders children when the user holds the minimum role', async () => {

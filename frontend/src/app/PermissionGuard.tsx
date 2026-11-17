@@ -7,11 +7,14 @@ import { useAuth } from './AuthProvider';
  * UX-level route guard for sub-apps (design §6 — the BACKEND re-checks
  * every call; this only shapes what the user sees).
  *
- * Three render states:
- *   1. loading       — skeleton while /me resolves
- *   2. children      — access granted
- *   3. ads-auth-overlay — 401 (sign-in prompt), hard error (retry), or
- *                         denied (below the required role)
+ * Render states:
+ *   1. loading            — skeleton while auth resolves / /me is in flight
+ *   2. unauthenticated    — sign-in overlay (auth resolved with no session;
+ *                           no /me fetch ever fired)
+ *   3. children           — access granted
+ *   4. ads-auth-overlay   — a 401 from /me (mid-session renewal failure),
+ *                           another error (retry), or denied (below the
+ *                           required role)
  */
 
 interface PermissionGuardProps {
@@ -31,22 +34,42 @@ export function PermissionGuard({
   children,
 }: PermissionGuardProps) {
   const auth = useAuth();
-  const { loading, error, can, reload } = usePermissions();
+  const { loading, unauthenticated, error, can, reload } = usePermissions();
 
   if (loading) return <>{loadingFallback ?? <GuardSkeleton />}</>;
 
-  if (error) {
-    const unauthenticated = error.code === 'AUTH_UNAUTHENTICATED' || error.status === 401;
+  if (unauthenticated) {
+    // Auth resolved and there is no session: ask for sign-in. No /me fetch
+    // has fired (the provider gates it), so this is not an error state.
     return (
       <AdsAuthOverlay
-        title={unauthenticated ? 'Sign in required' : 'Something went wrong'}
+        title="Sign in required"
+        message="You need to sign in to access this page."
+        actions={
+          <button
+            type="button"
+            className="ads-btn ads-btn--primary"
+            onClick={() => void auth.signinRedirect()}
+          >
+            Sign in
+          </button>
+        }
+      />
+    );
+  }
+
+  if (error) {
+    const authRequired = error.code === 'AUTH_UNAUTHENTICATED' || error.status === 401;
+    return (
+      <AdsAuthOverlay
+        title={authRequired ? 'Sign in required' : 'Something went wrong'}
         message={
-          unauthenticated
+          authRequired
             ? 'Your session has expired or you are not signed in.'
             : 'We could not check your access. Check your connection and try again.'
         }
         actions={
-          unauthenticated ? (
+          authRequired ? (
             <button
               type="button"
               className="ads-btn ads-btn--primary"

@@ -525,10 +525,17 @@ client and report mapping; each one constrains Task 9's endpoint work.
   text, card, toast, role badge, user profile, combobox, error boundary,
   auth overlay, navbar, container/grid, skeleton). Token-derived colors only
   in the component layer (stylelint in Task 14 enforces it), WCAG-AA-checked
-  pairs documented in the file header. Two small extensions beyond the
-  listed elements: `ads-user-profile__meta` (stacks name over email) and
-  `ads-toast__message`/`__actions` (message + Retry row); both are plain BEM
-  elements inside existing blocks.
+  pairs documented in the file header. Small extensions beyond the listed
+  elements, all plain BEM inside existing blocks: `ads-user-profile__meta`
+  (stacks name over email), `ads-toast__message`/`__actions` (message +
+  Retry row), `ads-skeleton(--text/--circle)` and `ads-visually-hidden`
+  (the PermissionGuard's loading state), and `ads-auth-protected` — kept
+  because the component catalog's authGuard spec defines it as the
+  blur-wrapper block around the overlay, but it is currently UNUSED dead
+  CSS: the PermissionGuard replaces protected content instead of blurring
+  it, and the SPA must not render restricted UI to blur it anyway. Remove
+  it if the blur pattern is never adopted (the standalone overlay covers
+  the guard's need).
 - **create-vite v9 template differences accepted, with two deliberate
   adjustments.** The template now ships oxlint (kept - `npm run lint`),
   TypeScript ~7.0.2 (native tsc), Vite 8 and React 19.3. Adjustments:
@@ -551,3 +558,42 @@ client and report mapping; each one constrains Task 9's endpoint work.
   "genuinely unauthenticated", and the thrown `AUTH_UNAUTHENTICATED` ApiError
   is handled by PermissionGuard (sign-in prompt) - keeping fetch
   side-effect-free.
+
+## 2026-11-17 - The /me fetch is gated on OIDC readiness (Task 10 spec review)
+
+The spec review caught a real integration defect in the Task 10 scaffold:
+`PermissionsProvider` fetched `/v1/me` on bare mount, but react-oidc-context
+v3 dispatches INITIALISED only after `getUser()` resolves - always after
+React's synchronous mount-effect flush - so every boot for a signed-in user
+fired an UNAUTHORIZED /me, cached `AUTH_UNAUTHENTICATED`, and (deps `[nonce]`
+only) never refetched: signed-in users would have seen "Sign in required"
+forever. Fixed shape:
+
+- `PermissionsProvider` consumes `useAuth()` and dispatches three phases:
+  `isLoading` -> loading, NO fetch; resolved-but-unauthenticated -> an
+  explicit `unauthenticated` state (new `PermissionsValue` member) with NO
+  fetch and NO error, and the module-level /me cache is DROPPED (the next
+  sign-in may be a different user); authenticated -> `PermissionsCore`
+  mounts and fetches once (cache respected), `reload()` still refetches on
+  demand after auth is ready.
+- The refetch on unauthenticated->authenticated transitions falls out of
+  React remounting `PermissionsCore` (a distinct component type from the
+  static phase providers) - no setState-in-effect, and stale cross-session
+  data cannot leak. A user-loaded event from a silent renew deliberately
+  does NOT refetch (a renewed token carries the same roles).
+- The provider's children remount across phase transitions; for the portal
+  shell that is desired (no stale UI survives sign-out).
+- `PermissionGuard` grew the matching branch: unauthenticated renders the
+  sign-in overlay (not an error). The guard's 401 branch remains for the
+  mid-session case (failed/pending silent renew) and `lib/api.ts`'s 401
+  comment now states those precise semantics instead of claiming a wire 401
+  means the session is dead.
+- `MeResponse.preferredUsername` corrected to `string | null` (backend
+  serializes `string?` - null when the preferred_username claim is absent);
+  fixtures and the test probe render a `(no username)` fallback.
+- Regression coverage: `permissions.authgate.test.tsx` uses the REAL
+  `lib/api` against a stubbed fetch so the actual `Authorization` header is
+  observable, and pins: no fetch while auth is loading; exactly ONE
+  authorized fetch after it resolves with no cached 401; zero fetches on an
+  unauthenticated boot (guard shows the sign-in overlay); sign-out drops
+  the cache so a different-user sign-in refetches.

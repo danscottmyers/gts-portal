@@ -788,6 +788,10 @@ a:focus-visible,
      route guard renders INSTEAD of protected children.
    - Over content: wrap blurred children in .ads-auth-protected and the
      overlay pins over them (position: absolute, backdrop blur).
+     NOTE: .ads-auth-protected is currently UNUSED (the PermissionGuard
+     replaces protected content rather than blurring it, and restricted UI
+     must not be rendered for the SPA anyway); kept because the component
+     catalog's authGuard spec defines it. Remove if never adopted.
 
    Never blur real restricted content as the security measure — the SPA
    guard is UX only and the backend re-checks every call (design §6).

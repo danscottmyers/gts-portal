@@ -13,12 +13,19 @@
  * Auth: a module-level token provider (wired by app/AuthProvider.tsx's
  * bridge) supplies the bearer token, so call sites stay auth-agnostic.
  *
- * 401 handling: the OIDC session renews proactively
- * (`automaticSilentRenew` in lib/oidc.ts), so a 401 on the wire means the
- * user is genuinely unauthenticated. `apiFetch` therefore just THROWS the
- * `AUTH_UNAUTHENTICATED` ApiError — callers and PermissionGuard decide
- * what to show (sign-in prompt, toast, ...). No automatic sign-in redirect
- * happens inside fetch, which keeps this layer side-effect free.
+ * 401 handling: `apiFetch` never retries, renews, or redirects on a 401 —
+ * it throws the `AUTH_UNAUTHENTICATED` ApiError and the caller decides
+ * (PermissionGuard shows the sign-in prompt; screens show a toast). This
+ * keeps the fetch layer side-effect free.
+ *
+ * When does a wire 401 actually happen? The auth-gated PermissionsProvider
+ * never fetches /me before auth resolves (the boot-time "no token yet"
+ * race is gone), and `automaticSilentRenew` renews proactively. So a 401
+ * means the token THIS request carried was absent, expired, or rejected —
+ * in practice a mid-session silent-renew failure, a still-pending renewal
+ * racing a call, or a revoked session. It is a statement about that one
+ * request, not proof the whole session is dead; guards treat it as "ask
+ * the user to sign in again".
  */
 
 /** Wire shape of the API envelope (see Portal.Api EnvelopeResult). */

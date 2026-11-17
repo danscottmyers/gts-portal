@@ -7,13 +7,40 @@ import {
   type ReactNode,
 } from 'react';
 import { ApiError, apiFetch } from './api';
+import { useAuth } from '../app/AuthProvider';
 
 /**
- * Portal permissions — a single `GET /v1/me` fetch shared app-wide.
+ * Portal permissions — a single `GET /v1/me` fetch shared app-wide, gated on
+ * OIDC readiness.
  *
  * The backend is the source of truth for authorization (design §6): this
  * context mirrors what `/me` returned for UX only (nav hiding, route
  * guards). Role hierarchy per sub-app: admin ⊃ contributor ⊃ viewer.
+ *
+ * Auth gating (do NOT remove — this is a reviewed fix): `useAuth()`'s user
+ * populates asynchronously (react-oidc-context dispatches INITIALISED only
+ * after `getUser()` resolves, which is always AFTER React's synchronous
+ * mount-effect flush). An unconditional mount-time `/me` fetch therefore
+ * fires WITHOUT a bearer token, gets a 401, and poisons the cached state —
+ * signed-in users would see "Sign in required". The provider instead runs
+ * in three phases:
+ *
+ *   1. `auth.isLoading`            → loading; NO fetch.
+ *   2. resolved && !authenticated  → explicit `unauthenticated` state; NO
+ *                                    fetch, NO error, and the cached /me is
+ *                                    DROPPED (the next sign-in may be a
+ *                                    different user).
+ *   3. resolved && authenticated   → PermissionsCore mounts and fetches
+ *                                    exactly once (module-level cache);
+ *                                    `reload()` refetches on demand.
+ *
+ * Phase transitions unmount/remount PermissionsCore (distinct component
+ * type), so an unauthenticated→authenticated transition always refetches
+ * and stale cross-session data can never leak through. A user-loaded event
+ * from a silent renew does NOT refetch — a renewed token carries the same
+ * roles. Children of the provider remount across phase transitions; for a
+ * portal shell that is the desired behavior (no stale UI survives
+ * sign-out).
  */
 
 export type PortalRole = 'viewer' | 'contributor' | 'admin';
@@ -24,10 +51,11 @@ const ROLE_RANK: Record<PortalRole, number> = {
   admin: 3,
 };
 
-/** Wire shape of GET /api/v1/me (Task 6). */
+/** Wire shape of GET /api/v1/me (Task 6). `preferredUsername` mirrors the
+    backend's `string?` — null when the preferred_username claim is absent. */
 export interface MeResponse {
   sub: string;
-  preferredUsername: string;
+  preferredUsername: string | null;
   isPortalAdmin: boolean;
   roles: ReadonlyArray<{ subAppKey: string; role: PortalRole }>;
 }
@@ -46,8 +74,11 @@ export function canAccess(
 }
 
 export interface PermissionsValue {
-  /** True until the first /me response (or failure) arrives. */
+  /** True while auth is resolving or the authorized /me fetch is in flight. */
   loading: boolean;
+  /** True when auth has resolved and the user is definitively NOT signed
+      in: no /me fetch has been made and none is pending. */
+  unauthenticated: boolean;
   error: ApiError | null;
   me: MeResponse | null;
   isPortalAdmin: boolean;
@@ -58,7 +89,7 @@ export interface PermissionsValue {
   reload: () => void;
 }
 
-// Module-level cache: the fetch happens ONCE per page load, even when
+// Module-level cache: the fetch happens ONCE per authed session, even when
 // StrictMode remounts or several components consume the context. A failed
 // attempt clears the cache so a later reload() really refetches.
 let meCache: Promise<MeResponse> | null = null;
@@ -72,7 +103,8 @@ function loadMe(): Promise<MeResponse> {
 }
 
 /** Clears the module-level /me cache so the next loadMe() really refetches.
-    Used by the provider's reload() and by tests. */
+    Used by the provider (on sign-out — the next sign-in may be a different
+    user) and by tests. */
 export function resetPermissionsCache(): void {
   meCache = null;
 }
@@ -96,7 +128,58 @@ function toApiError(cause: unknown): ApiError {
       });
 }
 
+function staticPermissions(
+  overrides: Pick<PermissionsValue, 'loading' | 'unauthenticated'>,
+): PermissionsValue {
+  return {
+    error: null,
+    me: null,
+    isPortalAdmin: false,
+    roles: new Map<string, PortalRole>(),
+    can: () => false,
+    reload: () => {},
+    ...overrides,
+  };
+}
+
+const LOADING_PERMISSIONS = staticPermissions({ loading: true, unauthenticated: false });
+const UNAUTHENTICATED_PERMISSIONS = staticPermissions({ loading: false, unauthenticated: true });
+
 export function PermissionsProvider({ children }: { children: ReactNode }) {
+  const auth = useAuth();
+
+  useEffect(() => {
+    if (!auth.isLoading && !auth.isAuthenticated) {
+      // Sign-out / expired session: drop any cached /me — the next sign-in
+      // may be a different user. (No state writes here; the masked values
+      // below already hide the data from consumers.)
+      resetPermissionsCache();
+    }
+  }, [auth.isLoading, auth.isAuthenticated]);
+
+  if (auth.isLoading) {
+    return (
+      <PermissionsContext.Provider value={LOADING_PERMISSIONS}>
+        {children}
+      </PermissionsContext.Provider>
+    );
+  }
+  if (!auth.isAuthenticated) {
+    return (
+      <PermissionsContext.Provider value={UNAUTHENTICATED_PERMISSIONS}>
+        {children}
+      </PermissionsContext.Provider>
+    );
+  }
+  // Different component type than the two static providers above, so React
+  // remounts PermissionsCore (and its children) on every phase transition —
+  // the unauthenticated→authenticated refetch falls out of that remount.
+  return <PermissionsCore>{children}</PermissionsCore>;
+}
+
+/** The authenticated phase: fetches /me once per mount. Never mounted while
+    auth is unresolved, so the fetch always carries a bearer token. */
+function PermissionsCore({ children }: { children: ReactNode }) {
   // null = still loading. The effect only writes state from the promise
   // callbacks (never synchronously); reload() resets it from the event side.
   const [snapshot, setSnapshot] = useState<PermissionsSnapshot | null>(null);
@@ -125,6 +208,7 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
     const isPortalAdmin = me?.isPortalAdmin ?? false;
     return {
       loading,
+      unauthenticated: false,
       error: snapshot?.error ?? null,
       me,
       isPortalAdmin,
