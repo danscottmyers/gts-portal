@@ -27,13 +27,19 @@
      #ffffff  on --ads-color-error   (#b91c1c)   6.4:1  AA
      #ffffff  on --ads-color-success (#15803d)   5.0:1  AA
      --ads-color-text-primary  (#0f172a) on #ffffff  17.9:1  AAA
-     --ads-color-text-secondary(#334155) on #ffffff  10.9:1  AAA
-     --ads-color-text-muted    (#64748b) on #ffffff   4.8:1  AA
+     --ads-color-text-secondary(#334155) on #ffffff  10.35:1  AAA
+     --ads-color-text-muted    (#475569) on #ffffff   7.58:1  AAA
+         and on the page background (#f4f6f8)    6.99:1  AA
+         (re-pointed from #64748b, which measured 4.39:1 on the page
+         background - a WCAG AA failure for muted text rendered there)
      --ads-color-primary       on #ffffff (text/links) 5.6:1  AA
      --ads-color-error         on #ffffff (text)       6.4:1  AA
      --ads-color-success       on #ffffff (text)       5.0:1  AA
-     --ads-color-warning-text  (#92400e) on #ffffff    6.2:1  AA
+     --ads-color-warning-text  (#92400e) on #ffffff    7.09:1  AA
      --ads-color-on-surface on --ads-color-primary-soft (#e8f1fb) ~15:1 AA
+     --ads-color-border-strong (#7d8da1) on #ffffff  3.39:1  (UI)
+         and on the page background (#f4f6f8)    3.13:1  (UI)
+         (form-control boundaries only - WCAG 1.4.11 3:1 non-text minimum)
    ========================================================================== */
 
 /* --------------------------------------------------------------------------
@@ -75,9 +81,18 @@
   --ads-color-surface-muted: #f8fafc;
   --ads-color-background: #f4f6f8;
   --ads-color-border: #cbd5e1;
+  /* Form-control boundaries only (WCAG 1.4.11 3:1 non-text minimum): an
+     input needs a border that reads as an edge against the surfaces it
+     sits on. Cards/alerts stay on the soft border - their borders are not
+     identifying boundaries. */
+  --ads-color-border-strong: #7d8da1;
   --ads-color-text-primary: #0f172a;
   --ads-color-text-secondary: #334155;
-  --ads-color-text-muted: #64748b;
+  /* Re-pointed from #64748b, which passed on white (4.76:1) but measured
+     4.39:1 on the page background (#f4f6f8) - a WCAG AA failure for muted
+     text rendered there (e.g. helper text). Aliases --ads-gray-600 (the
+     same slate, 6.99:1 on page bg / 7.58:1 on white). */
+  --ads-color-text-muted: var(--ads-gray-600);
   --ads-color-on-surface: #0f172a;
 
   /* Dimmed/blurred scrim behind auth overlays */
@@ -701,7 +716,12 @@ a:focus-visible,
   width: 100%;
   min-height: 44px;
   padding: var(--ads-space-1) var(--ads-space-2);
-  border: 1px solid var(--ads-color-border);
+  /* Form-control boundary: --ads-color-border-strong (3.39:1 on white,
+     3.13:1 on page bg) meets the WCAG 1.4.11 3:1 non-text minimum; the
+     soft --ads-color-border measured 1.48:1 here. The role-admin grant
+     input reuses this class (no separate rule), so this border covers
+     both call sites. */
+  border: 1px solid var(--ads-color-border-strong);
   border-radius: var(--ads-radius-md);
   background: var(--ads-color-surface);
   color: var(--ads-color-text-primary);

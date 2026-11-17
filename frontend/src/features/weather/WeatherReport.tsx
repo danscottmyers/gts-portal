@@ -82,16 +82,19 @@ function WeatherIcon({ src }: { src: string }) {
 function TodayStats({ today }: { today: TodaySummaryDto }) {
   return (
     <section className="ads-card" aria-label="Today's forecast">
+      {/* The wrapper divs stay classless: the styling lives entirely on
+          the __label/__value children, so the class list carries no dead
+          ads-weather-stats__item reference (validation sweep). */}
       <dl className="ads-weather-stats">
-        <div className="ads-weather-stats__item">
+        <div>
           <dt className="ads-weather-stats__label">High</dt>
           <dd className="ads-weather-stats__value">{formatDegrees(today.highF)}</dd>
         </div>
-        <div className="ads-weather-stats__item">
+        <div>
           <dt className="ads-weather-stats__label">Low</dt>
           <dd className="ads-weather-stats__value">{formatDegrees(today.lowF)}</dd>
         </div>
-        <div className="ads-weather-stats__item">
+        <div>
           <dt className="ads-weather-stats__label">Precip</dt>
           <dd className="ads-weather-stats__value">{today.precipChancePct}%</dd>
         </div>

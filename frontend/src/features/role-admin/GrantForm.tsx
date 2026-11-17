@@ -90,6 +90,7 @@ export function GrantForm({ onGrant, busy }: GrantFormProps) {
             setValidationError(null);
           }}
           aria-invalid={validationError !== null || undefined}
+          aria-required="true"
           aria-describedby={validationError !== null ? `${helperId} ${errorId}` : helperId}
           autoComplete="off"
           spellCheck={false}

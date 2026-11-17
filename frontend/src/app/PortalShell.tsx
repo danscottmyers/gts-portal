@@ -152,7 +152,13 @@ export function PortalShell() {
           </button>
           <button
             type="button"
-            className="ads-navbar__toggle"
+            /* Base + variant per the button conformance rule; the
+               ads-navbar__toggle block sits LATER in ads.css, so its
+               width/height 44px, padding 0, border 0 and transparent
+               background win at equal specificity (its hover wins too),
+               the tertiary color is invisible (the icon is the ::before),
+               and the shared focus-ring rule names both classes. */
+            className="ads-btn ads-btn--tertiary ads-navbar__toggle"
             aria-expanded={menuOpen}
             aria-controls={NAV_LINKS_ID}
             aria-label="Toggle navigation menu"
