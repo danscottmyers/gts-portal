@@ -1108,3 +1108,49 @@ installed**. Consequences, so a reader knows exactly what "verified" means:
   the `backend/`-rooted invocation (`cd backend` first; `--project
   src/Portal.Core --startup-project src/Portal.Api` paths relative to
   `backend/`).
+
+## 2026-11-17 - Final review dispositions (iteration 1)
+
+Five items from the final review — dispositions, not changes. Each records
+where the implementation stands apart from design §3/§7/§9 or extends a
+recorded decision, so the divergence stays a decision rather than drift.
+
+- **Rate limiting (MEDIUM) is DEFERRED to the P6M gateway (APISIX) — the
+  design's own placement.** Design §7 and the API standard both call for
+  leaky-bucket rate limiting (100 req/min/user); the design explicitly places
+  it "at the gateway", and the local iteration-one build has no gateway in
+  front of it, so the app itself enforces none. The API standard's rate-limit
+  response headers (`X-RateLimit-*`, `Retry-After`) are likewise a gateway
+  concern. CONDITION: if the portal is ever deployed without a gateway in
+  front of it, `AddRateLimiter` with the standard's leaky-bucket defaults
+  must land in `Portal.Api` BEFORE that deployment.
+- **`API_INVALID_REQUEST` is specified but unused.** Design §9's error-code
+  list names it; the implementation emits `VALIDATION_ERROR` for both
+  bad-input call sites (weather coordinates, role-grant body). One code,
+  one meaning; split only if a future endpoint must distinguish
+  schema-mismatch from value-validation.
+- **504 is specified but unused.** Design §9 says "upstream failures as
+  502/504"; the implementation maps ALL upstream failures (NWS timeouts
+  included) to 502 `UPSTREAM_UNAVAILABLE`. Deliberate: one upstream-outage
+  shape keeps the stale-serve semantics and client handling simple; revisit
+  only if an operator needs to distinguish timeouts from hard failures.
+- **405 extends the plain-404 decision rather than adding a new one.** The
+  Task 5 decision (unmatched routes keep the framework's bare 404) does not
+  literally cover 405 — method mismatch on a matched path — which is
+  likewise a bare framework response today and is never triggered by the
+  SPA. If framework responses are ever wrapped in the envelope, the same
+  deliberate change covers both statuses.
+- **`Ashley.Authentication` (design §3 dependency row) is dispositioned: NOT
+  available in the public NuGet feed this build restores from.** The
+  workstation's only configured NuGet source is nuget.org, and the package
+  is absent from it — verified 2026-11-17 against nuget.org's flat-container
+  API (404 for the ID) and search API (0 hits); `dotnet package search`
+  itself could not run here (no .NET SDK on PATH), so the web check the
+  review allowed stands in for it. Same posture as the npm-side
+  `@ashley/auth-react` E404 (Task 10). The implementation uses standard
+  `Microsoft.AspNetCore.Authentication.JwtBearer` plus the repo's own
+  authorization handler implementing the Ashley auth patterns
+  (`RequireSubAppRole`/`RequireSubAppAdmin`); if an internal feed carrying
+  `Ashley.Authentication` is ever reachable, swapping the bearer wiring onto
+  it is mechanical and desirable for standards conformance — follow-up
+  recorded for that moment.

@@ -226,6 +226,9 @@ required status checks for the "block merge on failure" clause to be real.
 - **No PWA/offline support**, by explicit non-goal.
 - **No deployment manifests** — configuration is P6M-shaped (providers only,
   Key Vault on P6M), but nothing deploys anywhere yet.
+- **No rate limiting in the app itself** — design §7 places it at the
+  gateway; deferred to the P6M gateway, with a recorded condition for any
+  gateway-less deployment (final-review dispositions in the decision log).
 - **Role Admin grants take the Keycloak `sub` value.** A username typed into
   the grant form creates a grant that never matches the target's token (the
   screen's helper text warns about this). The separate `Portal:SeedAdmins`
