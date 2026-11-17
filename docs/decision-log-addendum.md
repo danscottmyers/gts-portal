@@ -1081,3 +1081,30 @@ Corrections from the Task 15 code review:
   pinned .NET 8, so the pipeline targeting 8.0.x remains deliberate; the
   net8→net10 move (SDK, EF provider, any API delta) is a question for the
   NEXT ci.yml touch — deliberately NOT migrated in this task.
+
+## 2026-11-17 - README written pre-Docker (Task 16)
+
+The README runbook was written and verified on a workstation with **no Docker
+installed**. Consequences, so a reader knows exactly what "verified" means:
+
+- Every non-Docker command in the README was executed as written and passed:
+  `dotnet test backend/GTS.Portal.sln` (164: 33 Weather + 24 Core + 107 Api),
+  the Release `-warnaserror` build (0 warnings), the coverage gate
+  (97.1/85.9/95.5), and on the frontend `npm install`, `npm run lint`,
+  `npm test -- --run` (148), `npm run test -- --coverage`
+  (94.85/89.26/94.7/96.56) and `npm run build`. The backend was booted for
+  real without Postgres or Keycloak: the registry-seed error is logged and
+  the host still answers `/api/v1/subapps` with the 401 envelope, and the
+  Vite dev server's `/api` proxy returns the same envelope through :5173.
+- The Docker-gated steps (compose stack, `dotnet ef database update`, E2E)
+  are documented as they will be run and explicitly marked pending.
+  `dotnet ef database update` was executed only to its first connection
+  failure (`Failed to connect to 127.0.0.1:5432`) — that verifies the
+  command shape and the startup-project connection string, NOT migration
+  application, which remains unconfirmed until the Docker pass.
+- Runbook-relevant discovery: the `dotnet-ef` local tool manifest lives at
+  `backend/.config/dotnet-tools.json`, so `dotnet tool restore` run from the
+  repo root fails with "Cannot find a manifest file". The README documents
+  the `backend/`-rooted invocation (`cd backend` first; `--project
+  src/Portal.Core --startup-project src/Portal.Api` paths relative to
+  `backend/`).
