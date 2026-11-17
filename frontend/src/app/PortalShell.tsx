@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
-import { ROLE_LABELS, SUB_APP_REGISTRY } from '../features/registry';
+import { ROLE_LABELS, SUB_APP_REGISTRY, canAccessEntry } from '../features/registry';
 import { strongestRole, usePermissions } from '../lib/permissions';
-import { AdsAuthOverlay } from './PermissionGuard';
+import { AdsAuthOverlay, PermissionsErrorOverlay } from './PermissionGuard';
 import { useAuth } from './AuthProvider';
 
 /**
@@ -69,6 +69,13 @@ export function PortalShell() {
     );
   }
 
+  if (permissions.error) {
+    // /me failed (mid-session renewal failure or a transient error): the
+    // guard's error overlay replaces the chrome — an empty navbar over real
+    // screens would read as "you have no access".
+    return <PermissionsErrorOverlay error={permissions.error} />;
+  }
+
   if (permissions.loading) {
     return (
       <div className="ads-container" role="status" aria-busy="true" data-testid="shell-loading">
@@ -85,9 +92,9 @@ export function PortalShell() {
   const initials = initialsFor(profile?.preferred_username, profile?.sub);
   const strongest = strongestRole(permissions.roles.values());
 
-  const navEntries = SUB_APP_REGISTRY.filter((entry) =>
-    permissions.can(entry.key, entry.minimumPermission),
-  );
+  // Registry entries decide their own guard rule ('minimum' on the key, or
+  // admin-of-any for the portal-level Role Admin screen).
+  const navEntries = SUB_APP_REGISTRY.filter((entry) => canAccessEntry(entry, permissions));
 
   return (
     <>

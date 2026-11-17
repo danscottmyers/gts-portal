@@ -92,6 +92,10 @@ export interface PermissionsValue {
   error: ApiError | null;
   me: MeResponse | null;
   isPortalAdmin: boolean;
+  /** True when the user is a portal admin OR administers at least one
+      sub-app (any 'admin' role) — the Role Admin screen's audience. The
+      backend re-checks per call; this shapes UX only. */
+  isAdminOfAny: boolean;
   /** sub-app key -> effective role. */
   roles: ReadonlyMap<string, PortalRole>;
   can: (subAppKey: string, minimum: PortalRole) => boolean;
@@ -133,6 +137,7 @@ function staticPermissions(
     error: null,
     me: null,
     isPortalAdmin: false,
+    isAdminOfAny: false,
     roles: new Map<string, PortalRole>(),
     can: () => false,
     reload: () => {},
@@ -204,12 +209,15 @@ function PermissionsCore({ children }: { children: ReactNode }) {
       (me?.roles ?? []).map((role) => [role.subAppKey, role.role]),
     );
     const isPortalAdmin = me?.isPortalAdmin ?? false;
+    const isAdminOfAny =
+      isPortalAdmin || [...roles.values()].some((role) => role === 'admin');
     return {
       loading,
       unauthenticated: false,
       error: snapshot?.error ?? null,
       me,
       isPortalAdmin,
+      isAdminOfAny,
       roles,
       can: (subAppKey: string, minimum: PortalRole) =>
         canAccess(roles, isPortalAdmin, subAppKey, minimum),

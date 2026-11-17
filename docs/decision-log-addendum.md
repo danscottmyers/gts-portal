@@ -597,3 +597,58 @@ forever. Fixed shape:
   authorized fetch after it resolves with no cached 401; zero fetches on an
   unauthenticated boot (guard shows the sign-in overlay); sign-out drops
   the cache so a different-user sign-in refetches.
+
+## 2026-11-17 - Portal shell, Home and the Role Admin access rule (Task 11 + review fixes)
+
+- **The frontend screen registry is centralized in `features/registry.ts`,
+  not the per-feature-folder exports design §5 sketches.** One typed module
+  holds every screen's nav metadata (`key`/`name`/`icon`/`route`/`guard`)
+  plus the role badge labels, so the shell's nav, the route guards and the
+  Home card presentation all read the same source and a new sub-app is one
+  entry. With two screens the per-feature indirection would be pure
+  ceremony; revisit the layout if the feature count grows.
+- **`role-admin` is a portal-level screen key with NO backend sub-app row**
+  - `/me` and `/subapps` can never carry it, and the backend's role
+  management authorization (Task 7's `RequireSubAppAdminExtensions`:
+  `RequireSubAppAdmin` policy) is portal admin OR effective sub-app admin —
+  not "admin of a sub-app named role-admin". The original Task 11 guard
+  (`can('role-admin', 'admin')`) therefore locked every sub-app admin out
+  of the screen (caught in review). Resolution:
+  - `usePermissions()` gained `isAdminOfAny` (`isPortalAdmin ||` any held
+    role is `admin`).
+  - Registry entries carry a `guard` discriminator instead of a flat
+    `minimumPermission`: `{ kind: 'minimum', minimum }` for sub-apps,
+    `{ kind: 'adminOfAny' }` for the portal-level screen;
+    `canAccessEntry()` evaluates it for the nav filter, and
+    `PermissionGuard` takes a discriminated props union (`subAppKey` +
+    `minimum` OR `adminOfAny: true`) so the two modes cannot be mixed.
+    The backend re-checks everything; this shapes UX only.
+  - **Task 13 contract:** the Role Admin screen's sub-app picker must scope
+    itself to what the user administers (`myRole === 'admin' ||
+    isPortalAdmin` from `/subapps`), never showing every sub-app to a
+    non-portal admin.
+- **The shell's identity chip shows the STRONGEST role across sub-apps**
+  (`strongestRole`, exported from `lib/permissions` so the ordering lives
+  next to `ROLE_RANK`); portal admins short-circuit to a "Portal Admin"
+  badge. Per-sub-app truth stays on the Home cards, which badge the actual
+  role for that app.
+- **On phones the shell's user block collapses to avatar + Sign out** —
+  name and badge are hidden below 768px by one scoped rule in `ads.css`,
+  because brand + full user block + sign-out + hamburger does not fit one
+  iPhone row. The badge information remains on the Home cards.
+- **When `/me` fails the shell renders the shared `PermissionsErrorOverlay`
+  instead of chrome with an empty nav** — an app bar over no links would
+  read as "you have no access" when the real state is "we could not check".
+  The overlay is the guard's exact surface (401 → sign-in prompt, anything
+  else → reload + home), extracted so guard and shell cannot drift.
+- **Home's own 401 keeps the error toast + Retry, not the guard's sign-in
+  prompt (design §9 divergence, documented).** The shell already renders
+  the sign-in overlay for the whole portal when auth resolves
+  unauthenticated, so a Home 401 means the token THAT request carried died
+  mid-session (lib/api semantics) — a per-screen failure surface with
+  retry is the honest response, and the toast reuses the ads-toast error
+  pattern. Revisit if the UX review prefers a full sign-in prompt there.
+- **The mobile nav menu has no Escape/outside-click close in iteration
+  one** — it closes on route change and on re-clicking a link (the active
+  link does not change the location). Deliberate disclosure scope; add the
+  dismissal patterns when a UX pass touches the shell.

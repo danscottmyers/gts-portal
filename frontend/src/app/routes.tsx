@@ -1,6 +1,7 @@
+import type { ReactNode } from 'react';
 import { Route, Routes, Link } from 'react-router-dom';
 import { HomePage } from '../features/home/HomePage';
-import { requireRegistryEntry } from '../features/registry';
+import { requireRegistryEntry, type SubAppEntry } from '../features/registry';
 import { PermissionsProvider } from '../lib/permissions';
 import { AuthProvider } from './AuthProvider';
 import { OidcCallback } from './OidcCallback';
@@ -14,12 +15,24 @@ import { PortalShell } from './PortalShell';
  * transient auth-flow surface, not portal UI (the shell's sign-in overlay
  * would otherwise swallow its failure screen).
  *
- * Route guards take their sub-app key and minimum role from the frontend
- * registry (the backend re-checks everything; design §6).
+ * Guard wiring comes from each registry entry's guard rule (single source
+ * for what guards what; the backend re-checks everything — design §6).
  */
 
 const weatherEntry = requireRegistryEntry('weather');
 const roleAdminEntry = requireRegistryEntry('role-admin');
+
+/** Maps a registry entry's guard rule onto PermissionGuard. */
+function guardedScreen(entry: SubAppEntry, screen: ReactNode): ReactNode {
+  if (entry.guard.kind === 'adminOfAny') {
+    return <PermissionGuard adminOfAny>{screen}</PermissionGuard>;
+  }
+  return (
+    <PermissionGuard subAppKey={entry.key} minimum={entry.guard.minimum}>
+      {screen}
+    </PermissionGuard>
+  );
+}
 
 /** TODO(Task 12): the real Weather screen replaces this placeholder. */
 function WeatherPagePlaceholder() {
@@ -73,22 +86,11 @@ export function AppRoutes() {
             <Route path="/" element={<HomePage />} />
             <Route
               path={weatherEntry.route}
-              element={
-                <PermissionGuard subAppKey={weatherEntry.key} minimum={weatherEntry.minimumPermission}>
-                  <WeatherPagePlaceholder />
-                </PermissionGuard>
-              }
+              element={guardedScreen(weatherEntry, <WeatherPagePlaceholder />)}
             />
             <Route
               path={roleAdminEntry.route}
-              element={
-                <PermissionGuard
-                  subAppKey={roleAdminEntry.key}
-                  minimum={roleAdminEntry.minimumPermission}
-                >
-                  <RoleAdminPagePlaceholder />
-                </PermissionGuard>
-              }
+              element={guardedScreen(roleAdminEntry, <RoleAdminPagePlaceholder />)}
             />
             <Route path="*" element={<NotFoundPage />} />
           </Route>

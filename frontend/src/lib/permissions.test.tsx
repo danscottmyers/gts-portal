@@ -9,8 +9,10 @@ import {
   PermissionsProvider,
   canAccess,
   resetPermissionsCache,
+  strongestRole,
   usePermissions,
   type MeResponse,
+  type PortalRole,
 } from './permissions';
 import { PermissionGuard } from '../app/PermissionGuard';
 import { useAuth } from '../app/AuthProvider';
@@ -50,10 +52,9 @@ const meResponse: MeResponse = {
   sub: 'user-sub-1',
   preferredUsername: 'dmyers',
   isPortalAdmin: false,
-  roles: [
-    { subAppKey: 'weather', role: 'viewer' },
-    { subAppKey: 'role-admin', role: 'admin' },
-  ],
+  // role-admin is a portal-level screen key with NO backend sub-app row —
+  // /me can never carry a grant for it; fixtures hold sub-app keys only.
+  roles: [{ subAppKey: 'weather', role: 'viewer' }],
 };
 
 beforeEach(() => {
@@ -103,8 +104,30 @@ describe('canAccess (role hierarchy admin > contributor > viewer)', () => {
   });
 });
 
+describe('strongestRole (the shell identity badge)', () => {
+  it('returns null when there is no role at all', () => {
+    expect(strongestRole([])).toBeNull();
+    expect(strongestRole(new Map<string, PortalRole>().values())).toBeNull();
+  });
+
+  it('picks the strongest role across sub-app keys (admin > contributor > viewer)', () => {
+    // Mirrors the shell's call shape: roles.values() of the /me roles map.
+    expect(
+      strongestRole(
+        new Map<string, PortalRole>([
+          ['weather', 'viewer'],
+          ['reports', 'contributor'],
+        ]).values(),
+      ),
+    ).toBe('contributor');
+    expect(strongestRole(['viewer', 'admin'])).toBe('admin');
+    expect(strongestRole(['admin', 'viewer', 'contributor'])).toBe('admin');
+    expect(strongestRole(['contributor'])).toBe('contributor');
+  });
+});
+
 function Probe() {
-  const { loading, unauthenticated, error, me, isPortalAdmin, roles, can, reload } =
+  const { loading, unauthenticated, error, me, isPortalAdmin, isAdminOfAny, roles, can, reload } =
     usePermissions();
   return (
     <div>
@@ -113,6 +136,7 @@ function Probe() {
       <div data-testid="error">{error ? error.code : 'none'}</div>
       <div data-testid="me">{me ? (me.preferredUsername ?? '(no username)') : 'none'}</div>
       <div data-testid="isPortalAdmin">{String(isPortalAdmin)}</div>
+      <div data-testid="is-admin-of-any">{String(isAdminOfAny)}</div>
       <div data-testid="roles">
         {[...roles.entries()].map(([key, role]) => `${key}:${role}`).join(',')}
       </div>
@@ -140,7 +164,7 @@ describe('PermissionsProvider', () => {
     expect(apiFetchMock.mock.calls[0][0]).toBe('/v1/me');
     expect(screen.getByTestId('me')).toHaveTextContent('dmyers');
     expect(screen.getByTestId('isPortalAdmin')).toHaveTextContent('false');
-    expect(screen.getByTestId('roles')).toHaveTextContent('weather:viewer,role-admin:admin');
+    expect(screen.getByTestId('roles')).toHaveTextContent('weather:viewer');
     expect(screen.getByTestId('can-weather-viewer')).toHaveTextContent('true');
     expect(screen.getByTestId('can-weather-admin')).toHaveTextContent('false');
     expect(screen.getByTestId('error')).toHaveTextContent('none');
@@ -204,6 +228,51 @@ describe('PermissionsProvider', () => {
     expect(await screen.findByTestId('me')).toHaveTextContent('(no username)');
     expect(await screen.findByTestId('roles')).toHaveTextContent('weather:admin');
     expect(apiFetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('isAdminOfAny (the Role Admin screen audience)', () => {
+  it('is false for viewer/contributor-only users', async () => {
+    apiFetchMock.mockResolvedValue({
+      ...meResponse,
+      roles: [
+        { subAppKey: 'weather', role: 'viewer' },
+        { subAppKey: 'reports', role: 'contributor' },
+      ],
+    });
+
+    render(
+      <PermissionsProvider>
+        <Probe />
+      </PermissionsProvider>,
+    );
+
+    expect(await screen.findByTestId('is-admin-of-any')).toHaveTextContent('false');
+  });
+
+  it('is true when any sub-app role is admin, and for portal admins', async () => {
+    apiFetchMock.mockResolvedValue({
+      ...meResponse,
+      roles: [{ subAppKey: 'weather', role: 'admin' }],
+    });
+
+    const first = render(
+      <PermissionsProvider>
+        <Probe />
+      </PermissionsProvider>,
+    );
+    expect(await screen.findByTestId('is-admin-of-any')).toHaveTextContent('true');
+    first.unmount();
+
+    // Portal admin with NO admin roles anywhere still qualifies.
+    resetPermissionsCache();
+    apiFetchMock.mockResolvedValue({ ...meResponse, isPortalAdmin: true, roles: [] });
+    render(
+      <PermissionsProvider>
+        <Probe />
+      </PermissionsProvider>,
+    );
+    expect(await screen.findByTestId('is-admin-of-any')).toHaveTextContent('true');
   });
 });
 

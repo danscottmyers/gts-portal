@@ -1,40 +1,57 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import type { ApiError } from '../lib/api';
 import { usePermissions, type PortalRole } from '../lib/permissions';
 import { useAuth } from './AuthProvider';
 
 /**
- * UX-level route guard for sub-apps (design §6 — the BACKEND re-checks
- * every call; this only shapes what the user sees).
+ * UX-level route guard for sub-apps and portal screens (design §6 — the
+ * BACKEND re-checks every call; this only shapes what the user sees).
+ *
+ * Two guard kinds, a discriminated props union (set one or the other):
+ *   sub-app     — `subAppKey` + optional `minimum` (default 'viewer'): the
+ *                 user needs at least that role on that key.
+ *   `adminOfAny`— portal-level screens (Role Admin): passes portal admins
+ *                 and anyone holding 'admin' on AT LEAST ONE sub-app; the
+ *                 screen itself scopes its picker to what they administer.
  *
  * Render states:
  *   1. loading            — skeleton while auth resolves / /me is in flight
  *   2. unauthenticated    — sign-in overlay (auth resolved with no session;
  *                           no /me fetch ever fired)
- *   3. children           — access granted
- *   4. ads-auth-overlay   — a 401 from /me (mid-session renewal failure),
- *                           another error (retry), or denied (below the
- *                           required role)
+ *   3. error              — PermissionsErrorOverlay (401 → sign-in prompt,
+ *                           anything else → retry + home)
+ *   4. children           — access granted
+ *   5. ads-auth-overlay   — denied (below the required role, or admin of
+ *                           no sub-app)
  */
 
-interface PermissionGuardProps {
-  /** Sub-app key from the registry (e.g. 'weather'). */
-  subAppKey: string;
-  /** Minimum role required. Default 'viewer'. */
-  minimum?: PortalRole;
+interface GuardCommonProps {
   /** Optional replacement for the default loading skeleton. */
   loadingFallback?: ReactNode;
   children: ReactNode;
 }
 
-export function PermissionGuard({
-  subAppKey,
-  minimum = 'viewer',
-  loadingFallback,
-  children,
-}: PermissionGuardProps) {
+export type PermissionGuardProps = GuardCommonProps &
+  (
+    | {
+        /** Must stay unset on the sub-app branch (discriminator). */
+        adminOfAny?: undefined;
+        /** Sub-app key from the registry (e.g. 'weather'). */
+        subAppKey: string;
+        /** Minimum role required. Default 'viewer'. */
+        minimum?: PortalRole;
+      }
+    | {
+        /** Portal-level guard: portal admin OR admin of any sub-app. */
+        adminOfAny: true;
+      }
+  );
+
+export function PermissionGuard(props: PermissionGuardProps) {
+  const { loadingFallback, children } = props;
   const auth = useAuth();
-  const { loading, unauthenticated, error, can, reload } = usePermissions();
+  const { loading, unauthenticated, error, can, isAdminOfAny } = usePermissions();
 
   if (loading) return <>{loadingFallback ?? <GuardSkeleton />}</>;
 
@@ -58,41 +75,14 @@ export function PermissionGuard({
     );
   }
 
-  if (error) {
-    const authRequired = error.code === 'AUTH_UNAUTHENTICATED' || error.status === 401;
-    return (
-      <AdsAuthOverlay
-        title={authRequired ? 'Sign in required' : 'Something went wrong'}
-        message={
-          authRequired
-            ? 'Your session has expired or you are not signed in.'
-            : 'We could not check your access. Check your connection and try again.'
-        }
-        actions={
-          authRequired ? (
-            <button
-              type="button"
-              className="ads-btn ads-btn--primary"
-              onClick={() => void auth.signinRedirect()}
-            >
-              Sign in
-            </button>
-          ) : (
-            <>
-              <button type="button" className="ads-btn ads-btn--secondary" onClick={reload}>
-                Try again
-              </button>
-              <Link className="ads-btn ads-btn--tertiary" to="/">
-                Back to home
-              </Link>
-            </>
-          )
-        }
-      />
-    );
-  }
+  if (error) return <PermissionsErrorOverlay error={error} />;
 
-  if (!can(subAppKey, minimum)) {
+  const denied =
+    props.adminOfAny === true
+      ? !isAdminOfAny
+      : !can(props.subAppKey, props.minimum ?? 'viewer');
+
+  if (denied) {
     return (
       <AdsAuthOverlay
         title="Access restricted"
@@ -107,6 +97,47 @@ export function PermissionGuard({
   }
 
   return <>{children}</>;
+}
+
+/** The /me error surface, shared by the route guard and the portal shell:
+    a 401 asks for sign-in again (the token that request carried was absent,
+    expired or rejected), anything else offers a permissions reload and the
+    way back home. */
+export function PermissionsErrorOverlay({ error }: { error: ApiError }) {
+  const auth = useAuth();
+  const { reload } = usePermissions();
+
+  const authRequired = error.code === 'AUTH_UNAUTHENTICATED' || error.status === 401;
+  return (
+    <AdsAuthOverlay
+      title={authRequired ? 'Sign in required' : 'Something went wrong'}
+      message={
+        authRequired
+          ? 'Your session has expired or you are not signed in.'
+          : 'We could not check your access. Check your connection and try again.'
+      }
+      actions={
+        authRequired ? (
+          <button
+            type="button"
+            className="ads-btn ads-btn--primary"
+            onClick={() => void auth.signinRedirect()}
+          >
+            Sign in
+          </button>
+        ) : (
+          <>
+            <button type="button" className="ads-btn ads-btn--secondary" onClick={reload}>
+              Try again
+            </button>
+            <Link className="ads-btn ads-btn--tertiary" to="/">
+              Back to home
+            </Link>
+          </>
+        )
+      }
+    />
+  );
 }
 
 /** The guard's overlay surface (title/message/actions on the ads-auth-overlay

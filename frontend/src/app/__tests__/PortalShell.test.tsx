@@ -14,7 +14,7 @@ import {
   resetPermissionsCache,
   type MeResponse,
 } from '../../lib/permissions';
-import { apiFetch } from '../../lib/api';
+import { ApiError, apiFetch } from '../../lib/api';
 
 /**
  * Portal shell tests. Same mocking posture as lib/permissions.test.tsx:
@@ -192,6 +192,116 @@ describe('PortalShell', () => {
     expect(screen.getByText('Sign in required')).toBeInTheDocument();
     expect(screen.queryByText('home-screen')).not.toBeInTheDocument();
     expect(apiFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('the unauthenticated overlay’s Sign in button calls signinRedirect', async () => {
+    const user = userEvent.setup();
+    const signinRedirect = vi.fn();
+    useAuthMock.mockReturnValue(
+      makeAuth({ isLoading: false, isAuthenticated: false, signinRedirect }),
+    );
+
+    render(shellTree());
+
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(signinRedirect).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the boot skeleton (shell-loading) while auth or /me is unresolved', () => {
+    useAuthMock.mockReturnValue(makeAuth({ isLoading: true, isAuthenticated: false }));
+
+    render(shellTree());
+
+    expect(screen.getByTestId('shell-loading')).toBeInTheDocument();
+    expect(screen.queryByText('home-screen')).not.toBeInTheDocument();
+  });
+
+  it('renders the /me error overlay (with retry) instead of chrome when /me fails', async () => {
+    apiFetchMock.mockRejectedValue(
+      new ApiError({ status: 0, code: 'NETWORK_ERROR', message: 'Unreachable.' }),
+    );
+
+    render(shellTree());
+
+    expect(await screen.findByText('Something went wrong')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    // No chrome with an empty nav over it — the overlay replaces the shell.
+    expect(screen.queryByTestId('portal-navbar')).not.toBeInTheDocument();
+  });
+
+  it('opens the hamburger menu via keyboard (focus + Enter)', async () => {
+    const user = userEvent.setup();
+    apiFetchMock.mockResolvedValue(me({ isPortalAdmin: true, roles: [] }));
+
+    render(shellTree());
+    const toggle = await screen.findByRole('button', { name: 'Toggle navigation menu' });
+
+    toggle.focus();
+    await user.keyboard('{Enter}');
+
+    expect(screen.getByTestId('portal-navbar')).toHaveClass('ads-navbar--open');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('renders /callback outside the shell (no navbar chrome)', async () => {
+    apiFetchMock.mockResolvedValue(me());
+
+    const { container } = render(
+      <MemoryRouter initialEntries={['/callback?code=abc&state=xyz']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Signing you in…')).toBeInTheDocument();
+    expect(container.querySelector('.ads-navbar')).toBeNull();
+  });
+
+  // Fix 1 (review): the Role Admin screen is for anyone who administers at
+  // least one sub-app — the backend authorizes portal admins OR sub-app
+  // admins for role management (RequireSubAppAdminExtensions).
+
+  it('renders the Role Admin placeholder for a sub-app admin (admin on weather only)', async () => {
+    apiFetchMock.mockResolvedValue(me({ roles: [{ subAppKey: 'weather', role: 'admin' }] }));
+
+    render(
+      <MemoryRouter initialEntries={['/role-admin']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText('Role admin placeholder — the screen arrives in Task 13.'),
+    ).toBeInTheDocument();
+    // The nav link follows the same rule.
+    expect(screen.getByRole('link', { name: 'Role Admin' })).toBeInTheDocument();
+  });
+
+  it('denies /role-admin for a viewer-only user', async () => {
+    apiFetchMock.mockResolvedValue(me({ roles: [{ subAppKey: 'weather', role: 'viewer' }] }));
+
+    render(
+      <MemoryRouter initialEntries={['/role-admin']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Access restricted')).toBeInTheDocument();
+    expect(screen.queryByText(/Role admin placeholder/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Role Admin' })).not.toBeInTheDocument();
+  });
+
+  it('renders the Role Admin placeholder for a portal admin', async () => {
+    apiFetchMock.mockResolvedValue(me({ isPortalAdmin: true, roles: [] }));
+
+    render(
+      <MemoryRouter initialEntries={['/role-admin']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText('Role admin placeholder — the screen arrives in Task 13.'),
+    ).toBeInTheDocument();
   });
 
   it('renders the 404 page under the shell for unknown paths', async () => {
