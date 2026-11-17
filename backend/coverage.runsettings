@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- coverlet.collector settings for the "XPlat Code Coverage" data collector.
+     The threshold MSBuild properties (/p:Threshold=...) apply only to the
+     coverlet.msbuild integration, which this repo does NOT reference; the
+     collector reads its configuration HERE instead. Threshold ENFORCEMENT
+     (80% lines/functions, 75% branches per docs/design.md §10) lives in
+     scripts/check-coverage.ps1, which evaluates the UNION of the per-test-
+     project reports - coverlet can only carry a single threshold value and
+     evaluates it per test-host run, which double-counts the obligations of
+     suites that transitively load more than one production assembly. -->
+<RunSettings>
+  <DataCollectionRunSettings>
+    <DataCollectors>
+      <DataCollector friendlyName="XPlat Code Coverage">
+        <Configuration>
+          <Format>cobertura</Format>
+          <!-- Coverlet filters are COMMA-separated. 
+               1. Test assemblies are measurement inputs, not coverage targets.
+               2. EF-generated migrations (Initial + Designer + model snapshot)
+                  only ever execute against a real database - the Docker-gated
+                  pass (Task 14 window) exercises them; no unit suite can.
+               3. The design-time factory is IDE bootstrap glue (dotnet ef
+                  tooling), never an application code path. -->
+          <Exclude>[*Tests]*,[Portal.Core]Portal.Core.Migrations*,[Portal.Core]Portal.Core.Data.PortalDbContextFactory</Exclude>
+          <ThresholdType>line,branch,method</ThresholdType>
+          <ThresholdStat>total</ThresholdStat>
+        </Configuration>
+      </DataCollector>
+    </DataCollectors>
+  </DataCollectionRunSettings>
+</RunSettings>

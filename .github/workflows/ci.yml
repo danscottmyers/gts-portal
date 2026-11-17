@@ -1,0 +1,149 @@
+# GTS Portal CI — docs/design.md §10: "tests + coverage + accessibility on
+# every PR; block merge on failure."
+#
+# Blocking jobs: backend (build + tests + coverage floors) and frontend
+# (tests + coverage floors + build). Both must be configured as required
+# status checks in the repo's branch protection once this repository is
+# pushed to GitHub (the repo is local-only as of this commit — the workflow
+# is written to be correct when pushed, and cannot be live-tested here).
+#
+# Deferred to Task 14 (wired then, deliberately absent now): the e2e job
+# body (Playwright + docker compose stack), stylelint, jest-axe/axe scans
+# and Lighthouse CI — none of those exist in the repo yet, and a CI job
+# that references tooling that is not installed would be a lying green.
+#
+# Coverage enforcement design (docs/decision-log-addendum.md, 2026-11-17):
+# coverlet.collector can only carry ONE threshold value for every listed
+# ThresholdType and evaluates it per test-host run, which double-counts the
+# obligations of suites that transitively load more than one production
+# assembly. The collector therefore only COLLECTS; scripts/check-coverage.ps1
+# unions the per-project cobertura reports and enforces the per-type floors
+# (80% statements/lines/functions, 75% branches) repo-wide.
+#
+# Pinned actions (current stable majors, verified 2026-11-17):
+#   actions/checkout@v7 (7.0.1), actions/setup-dotnet@v6 (6.1.0),
+#   actions/setup-node@v7 (7.1.0), actions/upload-artifact@v7 (7.0.2).
+
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  # The deferred e2e job below is manual-trigger only; workflow_dispatch
+  # also re-runs backend/frontend, which is harmless (and occasionally
+  # useful for a full manual run).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One run per ref; a new push to the same PR cancels the superseded run.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: backend (build, test, coverage)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore
+        run: dotnet restore backend/GTS.Portal.sln
+
+      # -warnaserror is deliberate regression prevention: the build is at
+      # zero warnings today (verified 2026-11-17), so any new warning fails
+      # the PR instead of rotting the baseline. (Decision log, 2026-11-17.)
+      - name: Build (Release, warnings are errors)
+        run: dotnet build backend/GTS.Portal.sln --no-restore -c Release -warnaserror --nologo
+
+      - name: Test with coverage (no Docker required — InMemory strategy)
+        run: >
+          dotnet test backend/GTS.Portal.sln --no-build -c Release
+          --collect:"XPlat Code Coverage"
+          --settings backend/coverage.runsettings
+          --results-directory backend/TestResults
+          --nologo
+
+      - name: Enforce coverage floors (80/75/80)
+        run: pwsh scripts/check-coverage.ps1 -ReportsPath backend/TestResults
+
+      - name: Upload backend coverage
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-coverage
+          path: backend/TestResults/**/coverage.cobertura.xml
+          retention-days: 7
+          if-no-files-found: error
+
+  frontend:
+    name: frontend (test, coverage, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # Node 24 — matches the local development runtime (v24.22.1).
+      - name: Setup Node 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install (npm ci)
+        run: npm ci
+
+      # Thresholds live in vite.config.ts (coverage.thresholds): a floor
+      # violation exits non-zero and fails the job.
+      - name: Test with coverage
+        run: npx vitest run --coverage
+
+      - name: Build
+        run: npm run build
+
+      - name: Upload frontend coverage
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: frontend-coverage
+          path: frontend/coverage/
+          retention-days: 7
+          if-no-files-found: error
+
+  e2e:
+    # DEFERRED to Task 14 — the skeleton only. Task 14 replaces the
+    # placeholder with the real job: Playwright against the docker compose
+    # stack (Postgres + Keycloak + API + frontend). Playwright is NOT
+    # installed here; until Task 14 wires it, a manual dispatch fails loudly
+    # rather than reporting a green over an empty suite.
+    name: e2e (deferred — Task 14 wires Playwright + compose stack)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Not wired yet (Task 14)
+        run: |
+          echo "The e2e suite is not wired yet — Task 14 adds Playwright and" \
+               "the docker compose stack (Postgres, Keycloak, API, frontend)." \
+               "This placeholder fails on purpose so a manual dispatch cannot" \
+               "report success over an empty suite."
+          exit 1

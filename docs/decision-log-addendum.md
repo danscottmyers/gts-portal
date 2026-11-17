@@ -901,3 +901,118 @@ Corrections from the Task 13 code review. Choices locked here:
   were specified (switch-race, serialization, implicit-submit,
   toast-clearance) and four were added - 140 + 4 = 144 is the correct
   count for this scope, not a shortfall.
+
+## 2026-11-17 - CI pipeline: gate design, coverage enforcement and deferrals (Task 15)
+
+- **`-warnaserror` is ENFORCED, now, while the build is still at zero
+  warnings.** Verified locally first: `dotnet build -c Release -warnaserror`
+  on the whole solution produces 0 warnings / 0 errors. Adopting it at zero
+  is the only moment it is free - after the first warning lands, adopting
+  it means fixing that warning under deadline. New warnings fail the PR
+  from today.
+- **coverlet.msbuild threshold args do NOT apply to this repo's collector,
+  and the collector cannot express the standard's floors.** The test
+  projects reference `coverlet.collector` (not `coverlet.msbuild`);
+  `/p:Threshold=...`-style properties are silently ignored by
+  `--collect:"XPlat Code Coverage"` - a false-pass trap. The collector's
+  runsettings path can enforce thresholds, but coverlet supports exactly
+  ONE threshold value applied to every listed `ThresholdType`
+  (`line,branch,method` - there are no `statement`/`function` values in
+  coverlet; the standard's words map to line/method), and it evaluates
+  that threshold PER TEST-HOST RUN. Per-run totals are structurally wrong
+  for this repo: Portal.Api.Tests transitively loads all three production
+  assemblies (its run total was 74% lines pre-exclusions), while
+  Weather.Tests loads Core with zero coverage (60%). Decision: the
+  collector only COLLECTS (cobertura per project); a new
+  `scripts/check-coverage.ps1` unions the per-project reports at
+  line/branch/method granularity and enforces the floors ONCE, repo-wide:
+  statements/lines 80%, branches 75%, functions 80% (design.md §10). The
+  mapping statement-vs-line and function-vs-method is coverlet's line and
+  method metric - cobertura/coverlet have no separate statement count.
+  The gate was verified in BOTH directions locally (passes at the real
+  numbers; fails with exit 1 at artificially raised floors).
+- **Backend exclusions (coverlet `<Exclude>`, documented, not gamed):**
+  EF-generated migrations (`Portal.Core.Migrations*` - Initial, Designer,
+  model snapshot; 270 lines that only ever execute against a real
+  database - exercised by the Docker-gated pass, no unit suite can reach
+  them) and the EF design-time factory (`PortalDbContextFactory` - dotnet
+  ef IDE glue, never an application code path). Everything else stays IN.
+  Result: statements/lines 97.1% (1139/1173), branches 85.9% (304/354),
+  functions 95.5% (275/288) - well above the floors. Note: coverlet
+  runsettings `<Exclude>` filters are COMMA-separated; the first draft
+  used spaces and silently excluded NOTHING (the union then fell to
+  59.4% - which is how the bug was caught, not hidden).
+- **Frontend coverage measures ALL app source, with two new tests added
+  rather than exclusions.** `coverage.include: ['src/**/*.{ts,tsx}']`
+  makes untested entry points show their real 0% instead of silently
+  disappearing. That surfaced `lib/oidc.ts` at 0% and `AuthProvider.tsx`
+  at 0% (mocked in every prior test); new `lib/oidc.test.ts` (env guard
+  throw branch + PKCE/response_type/silent-renew invariants over the REAL
+  UserManager) and `app/__tests__/App.test.tsx` (the REAL AuthProvider
+  stack mounted under MemoryRouter: first-visit boot renders the sign-in
+  overlay and fires NO API call, pinning the Task 10 contract; useAuth
+  wrapper over the real OIDC context) close them to 100% and 62.5%
+  respectively. The only file EXCLUDED is `main.tsx` - the createRoot
+  bootstrap (mount DOM, no logic; untestable in unit tests by design).
+  Test infrastructure (`*.test.*`, `src/test/`) and `vite-env.d.ts` are
+  excluded as non-app code. Thresholds 80/75/80/80 live in
+  `vite.config.ts` `coverage.thresholds`; a violation exits non-zero
+  (verified locally at artificially raised floors). Current numbers:
+  statements 94.85%, branches 89.26%, functions 94.7%, lines 96.56%.
+- **v8-vs-istanbul red herring, recorded so nobody re-chases it.** With
+  `all: true`-era configs the coverage table appeared to DROP files
+  (routes.tsx, useGeolocation.ts, WeatherReport.tsx, GrantForm.tsx,
+  format.ts, the mocked api modules). Both providers produced identical
+  totals after a cache purge; diffing the JSON against the table showed
+  the "missing" files are 100%-everywhere and the text reporter HIDES
+  fully-covered rows (skipFull). The data was never lost. Istanbul was
+  installed as a suspected fix and removed again; `@vitest/coverage-v8`
+  (5.1.0, matching vitest exactly) is the dependency.
+- **Deferred to Task 14 (why the CI file does not reference them):**
+  the e2e job BODY (Playwright + docker compose stack - Playwright is not
+  installed; the committed skeleton is manual-dispatch-only and its
+  placeholder step FAILS ON PURPOSE so a manual run cannot green an empty
+  suite), stylelint, jest-axe/axe accessibility scans and Lighthouse CI -
+  none of these tools exist in the repo yet, and a workflow step that
+  invokes tooling that is not installed is a lying green. The design doc's
+  "accessibility on every PR" gate lands with Task 14's non-Docker
+  portion, as planned.
+- **Action pins are the current stable majors (verified against GitHub
+  releases on 2026-11-17):** `actions/checkout@v7` (7.0.1),
+  `actions/setup-dotnet@v6` (6.1.0), `actions/setup-node@v7` (7.1.0),
+  `actions/upload-artifact@v7` (7.0.2). The task's `@v4` example predates
+  the current majors; major-version tags receive non-breaking updates,
+  so pinning the newest major is both current and low-maintenance.
+  `setup-node@v7` carries `cache: npm` (lockfile-aware). NuGet caching is
+  deliberately NOT configured - `setup-dotnet` cache requires
+  packages.lock.json files the repo does not produce; restore cost does
+  not justify introducing lock-file churn in this task.
+- **Node 24** (`node-version: 24`) matches the local development runtime
+  (v24.22.1); the workflow is the spec for the runner, so the two stay
+  aligned by choice, not by accident.
+- **Blocking is a repository setting, not a YAML property.** Every job
+  that must gate a merge runs on `pull_request` (backend, frontend);
+  once the repo is pushed to GitHub, branch protection must mark
+  `backend` and `frontend` as required status checks for the
+  "block merge on failure" clause of design §10 to be real. The repo is
+  local-only at the time of writing; the workflow is written to be
+  correct when pushed and could not be live-run.
+- **Triggers/concurrency:** `push` + `pull_request` on `master` (the
+  repo's default branch) plus `workflow_dispatch` (needed by the e2e
+  skeleton; also useful for full manual runs). `concurrency` cancels
+  superseded runs of the same ref (per-PR head ref). Permissions are
+  minimal (`contents: read`). No NuGet/node artifact caching beyond
+  setup-node's npm cache. The dist upload from the build was skipped
+  (optional per the task): build success is the gate; dist is not
+  consumed anywhere yet.
+- **Critical-code 95% targets: reported every run, not yet gated.** The
+  checker prints per-class numbers for `Portal.Core.Permissions.RoleResolver*`
+  and `Portal.Api.Auth.*`: RoleResolver, SeedAdminMatcher, the auth
+  envelope events and the requirement/attribute/extensions classes are at
+  100% lines+branches; `SubAppRoleHandler` sits at 92.9% lines / 85.7%
+  branches (two route-value fallback cases unexercised) and
+  `SubAppAdminRequirement` at 88.9% lines. Gating 95% today would red
+  every PR; the honest sequence is: close those specific branch cases in
+  the auth test scope, THEN add the 95% gate to the checker for exactly
+  those patterns. Recorded here so the gap is a tracked follow-up, not a
+  silent acceptance.
