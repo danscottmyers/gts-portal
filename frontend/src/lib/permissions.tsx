@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { ApiError, apiFetch } from './api';
+import { ApiError, apiFetch, toApiError } from './api';
 import { useAuth } from '../app/AuthProvider';
 
 /**
@@ -50,6 +50,16 @@ const ROLE_RANK: Record<PortalRole, number> = {
   contributor: 2,
   admin: 3,
 };
+
+/** Highest role held across the given roles, or null when there is none
+    (the shell's "strongest role" badge is the one consumer). */
+export function strongestRole(roles: Iterable<PortalRole>): PortalRole | null {
+  let best: PortalRole | null = null;
+  for (const role of roles) {
+    if (best === null || ROLE_RANK[role] > ROLE_RANK[best]) best = role;
+  }
+  return best;
+}
 
 /** Wire shape of GET /api/v1/me (Task 6). `preferredUsername` mirrors the
     backend's `string?` — null when the preferred_username claim is absent. */
@@ -115,18 +125,6 @@ interface PermissionsSnapshot {
 }
 
 const PermissionsContext = createContext<PermissionsValue | null>(null);
-
-/** Non-ApiError throws still need the typed surface the guards switch on. */
-function toApiError(cause: unknown): ApiError {
-  return cause instanceof ApiError
-    ? cause
-    : new ApiError({
-        status: 0,
-        code: 'UNKNOWN',
-        message: 'Something went wrong on our end. Please try again.',
-        cause,
-      });
-}
 
 function staticPermissions(
   overrides: Pick<PermissionsValue, 'loading' | 'unauthenticated'>,

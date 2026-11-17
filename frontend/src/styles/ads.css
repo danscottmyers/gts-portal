@@ -496,6 +496,21 @@ a:focus-visible,
   color: var(--ads-color-text-secondary);
 }
 
+/* Whole-card link modifier (Task 11, Home "My Apps"): the card itself is
+   the link, so the browser's link decoration yields to the card surface,
+   and hover/focus raise the border + elevation for affordance. */
+.ads-card--link {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+.ads-card--link:hover,
+.ads-card--link:focus-visible {
+  border-color: var(--ads-color-primary);
+  box-shadow: var(--ads-shadow-2);
+}
+
 /* --------------------------------------------------------------------------
    Toast — ads-toast (+--error, --success; role="alert" is set in markup)
    Fixed bottom-center; prominent solid surfaces so feedback is unmissable.
@@ -902,6 +917,8 @@ a:focus-visible,
 .ads-navbar__link {
   display: inline-flex;
   align-items: center;
+  /* icon glyph and label (Task 11 renders both) */
+  gap: var(--ads-space-1);
   min-height: 44px;
   padding: 0 var(--ads-space-2);
   border-radius: var(--ads-radius-md);
@@ -925,6 +942,19 @@ a:focus-visible,
   gap: var(--ads-space-2);
   margin-left: auto;
   min-width: 0;
+}
+
+/* Task 11: on phones the compact user block collapses to the avatar and
+   the sign-out button — the name/role read on the Home cards instead, and
+   the bar stays one row on iPhone widths. */
+.ads-navbar .ads-user-profile__meta {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .ads-navbar .ads-user-profile__meta {
+    display: block;
+  }
 }
 
 /* Hamburger — 44px square target, icon drawn in pure CSS (three bars),

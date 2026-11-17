@@ -75,6 +75,19 @@ const FALLBACK_MESSAGES: Record<number, string> = {
 
 const GENERIC_ERROR_MESSAGE = 'Something went wrong on our end. Please try again.';
 
+/** Normalizes any thrown cause into the typed ApiError surface callers
+    switch on (non-ApiError throws become UNKNOWN with status 0). */
+export function toApiError(cause: unknown): ApiError {
+  return cause instanceof ApiError
+    ? cause
+    : new ApiError({
+        status: 0,
+        code: 'UNKNOWN',
+        message: GENERIC_ERROR_MESSAGE,
+        cause,
+      });
+}
+
 type TokenProvider = () => string | undefined | null;
 
 let tokenProvider: TokenProvider = () => undefined;

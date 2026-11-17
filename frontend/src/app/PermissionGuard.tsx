@@ -109,7 +109,10 @@ export function PermissionGuard({
   return <>{children}</>;
 }
 
-function AdsAuthOverlay({
+/** The guard's overlay surface (title/message/actions on the ads-auth-overlay
+    block). Exported for the portal shell, which renders the same sign-in
+    overlay for the whole portal when auth resolves unauthenticated. */
+export function AdsAuthOverlay({
   title,
   message,
   actions,
