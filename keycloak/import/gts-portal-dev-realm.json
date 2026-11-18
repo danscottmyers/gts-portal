@@ -12,6 +12,7 @@
       "publicClient": true,
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": true,
+      "fullScopeAllowed": false,
       "redirectUris": ["http://localhost:5173/*"],
       "webOrigins": ["http://localhost:5173"],
       "attributes": {
@@ -37,7 +38,7 @@
     "realm": [
       {
         "name": "portal-admin",
-        "description": "Bootstrap portal administrator (dev realm). Belt-and-braces only - the app's Portal:SeedAdmins config is the actual gate."
+        "description": "Informational only - the app resolves roles from its own DB and SeedAdmins; this realm role exists for console visibility."
       }
     ]
   },

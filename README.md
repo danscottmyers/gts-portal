@@ -11,12 +11,15 @@ frontend is React + TypeScript (Vite).
 - **Authoritative spec:** [`docs/design.md`](docs/design.md)
 - **Deviations and locked-in choices:** [`docs/decision-log-addendum.md`](docs/decision-log-addendum.md)
 
-> **Status — iteration one, written pre-Docker.** Every non-Docker command in
-> this README was executed and passed on a machine **without Docker**.
-> Steps that need Docker (Postgres, Keycloak, end-to-end tests) are marked
-> **⏳ Docker-gated (pending)** — they are documented as they will be run once
-> `docker-compose.yml` and the dev realm import land (plan Task 2). They do
-> not work yet. Don't trust them until the marker is gone.
+> **Status — iteration one, Docker stack live-verified.** The plan-Task-2
+> local infrastructure exists and runs on this workstation (2026-11-18):
+> `docker-compose.yml` (Postgres 16 + Keycloak 26.8.2, dev realm import) is
+> up via `docker compose up -d` (db healthy), the realm imports, discovery
+> answers 200, the EF migrations apply against the real Postgres container,
+> and the API round-trips a real Keycloak JWT through `/me` (200). The
+> commands below are the ones that were run. Only the steps that still need
+> something not yet built — the Playwright E2E run, the CI live run — keep
+> the **⏳** marker.
 
 ## Prerequisites
 
@@ -25,7 +28,8 @@ frontend is React + TypeScript (Vite).
 | .NET SDK | 8.0.x | `global.json` pins `8.0.428` (`rollForward: latestFeature`) |
 | Node.js | 24.x | matches CI (`node-version: 24`); npm 11 |
 | Git | any recent | |
-| Docker Desktop | — | **⏳ pending setup on this workstation.** Required only for the ⏳-marked steps: the Postgres + Keycloak containers, confirming integration against a real database, and E2E. Everything else in this runbook runs without it. |
+| Docker-compatible engine | Docker Desktop or Rancher Desktop | Runs the dev stack (`docker compose up -d`): the Postgres + Keycloak containers. **Rancher Desktop gotcha:** with `pathManagementStrategy: manual` its CLI is **not on PATH by default** — add `%LOCALAPPDATA%\Programs\Rancher Desktop\resources\resources\win32\bin` to your PATH (verified: `docker compose` works from that directory alone; new shells only). |
+| WSL2 (Windows only) | any recent | Required under Docker Desktop and Rancher Desktop alike. `wsl --install --no-distribution` enables the Virtual Machine Platform without installing a distro — **a reboot is required** before the engine can start. |
 | Ashley Artifactory npm access | — | the `ashley-npm` feed requires auth: your user-level `~/.npmrc` must point at `https://ashleyfurniture.jfrog.io/artifactory/api/npm/ashley-npm/` with a token. Every `resolved` URL in `frontend/package-lock.json` targets that feed — do **not** regenerate the lockfile against public npmjs.org (supply-chain policy). |
 
 ## Repository layout
@@ -51,13 +55,18 @@ GTS Portal/
 │       ├── styles/ads.css             # Ashley design-system classes (local implementation)
 │       └── test/                      # vitest setup
 ├── docs/                              # design.md, decision-log-addendum.md, plans/
+├── docker-compose.yml                 # dev stack: Postgres 16 + Keycloak 26.8.2 (restart: unless-stopped)
+├── keycloak/import/                   # dev realm: gts-portal-dev-realm.json (imported on first start)
 ├── scripts/check-coverage.ps1         # backend coverage gate
 └── .github/workflows/ci.yml
 ```
 
-Design §5 also sketches `docker-compose.yml` and `keycloak/import/` — neither
-exists yet (Docker-gated, plan Task 2). Tests live under `backend/tests/`
-(not a repo-root `tests/`), which supersedes the design sketch.
+Design §5 also sketches `docker-compose.yml` and `keycloak/import/` — both
+exist now (plan Task 2, live-verified). The design sketch's repo-root
+`db/migrations/` folder stays superseded for the same reason as its
+`tests/` folder: EF migrations are compiled C# and live at
+`backend/src/Portal.Core/Migrations/`, applied with
+`dotnet ef database update` (quick-start step 2).
 
 ## Quick start (local dev)
 
@@ -74,7 +83,7 @@ Run the commands from the repository root unless a step says otherwise.
 | `Authentication:Keycloak:Audience` | Audience the API validates in the JWT | `gts-portal` |
 | `Authentication:Keycloak:ClientId` | OIDC client ID | `gts-portal` |
 | `ConnectionStrings:Portal` | Postgres connection string | `Host=localhost;Port=5432;Database=gts_portal;Username=portal;Password=portal-dev` |
-| `Portal:SeedAdmins` | Semicolon-separated Keycloak user IDs (or usernames) that bootstrap portal-admin | empty — nobody is an admin until you fill this in |
+| `Portal:SeedAdmins` | Semicolon-separated Keycloak user IDs (or usernames) that bootstrap portal-admin | `dev-admin` — the compose realm's seeded dev user is the portal admin out of the box; put your own identity here (uncommitted override) for real development |
 | `Weather:NwsUserAgent` | Identifying User-Agent required by NWS API policy; **validated at startup — the boot fails without it** | `GTS-Portal-Weather/0.1 (local development; contact@example.gov)` |
 
 Optional tuning keys (defaults live in code, all currently optional):
@@ -91,10 +100,12 @@ The frontend reads its OIDC values from committed, non-secret env vars in
 `frontend/.env.development`: `VITE_OIDC_AUTHORITY` and `VITE_OIDC_CLIENT_ID`
 (same realm and client as the backend).
 
-### 2. Database — ⏳ Docker-gated (pending)
+### 2. Database
 
-Migrations exist but are **not** applied automatically at startup. Once the
-Postgres container is running:
+Migrations are **not** applied automatically at startup. Start the stack
+first (`docker compose up -d` — it brings up Postgres 16:
+`postgres:16-alpine`, db `gts_portal`, user `portal` — and Keycloak, step 3),
+then apply them:
 
 ```powershell
 cd backend
@@ -102,27 +113,40 @@ dotnet tool restore    # dotnet-ef 8.0.34 — the tool manifest lives in backend
 dotnet ef database update --project src/Portal.Core --startup-project src/Portal.Api
 ```
 
-`docker compose up -d` (once `docker-compose.yml` exists — plan Task 2) will
-start Postgres 16 (`postgres:16-alpine`, db `gts_portal`, user `portal`) and
-Keycloak 26 (`quay.io/keycloak/keycloak:26.0`) with the `gts-portal-dev`
-realm imported from `keycloak/import/gts-portal-dev-realm.json`.
+Both commands verified against the running container (2026-11-18): the
+restore is clean and the migrations apply. Registry seeding (the
+`sub_applications` rows) runs at API startup independent of this and
+**tolerates a missing database**: it logs an error and the host still boots.
 
-Until then this step fails with `Failed to connect to 127.0.0.1:5432` — that
-is expected. Registry seeding (the `sub_applications` rows) runs at startup
-independent of this and **tolerates a missing database**: it logs an error
-and the host still boots.
+### 3. Keycloak
 
-### 3. Keycloak — ⏳ Docker-gated (pending)
-
-Run the compose stack as above; the dev realm will provide the OIDC endpoints
-at `http://localhost:8080/realms/gts-portal-dev` with client `gts-portal`
-(PKCE) and a seeded dev user `dev-admin` / `dev-password` for first login.
-Until Keycloak is up, protected endpoints answer with the standard
-401 envelope — by design, not a bug:
+`docker compose up -d` also starts Keycloak **26.8.2**
+(`quay.io/keycloak/keycloak:26.8.2` — a pinned 26.x patch, not the plan's
+floating `26.0` tag), which imports the dev realm from
+`keycloak/import/gts-portal-dev-realm.json` on first start. The realm
+provides the OIDC endpoints at `http://localhost:8080/realms/gts-portal-dev`
+with client `gts-portal` (PKCE) and a seeded dev user `dev-admin` /
+`dev-password` for first login — `dev-admin` is the `Portal:SeedAdmins`
+default, so the first sign-in is already the portal admin. Until Keycloak is
+up, protected endpoints answer with the standard 401 envelope — by design,
+not a bug:
 
 ```json
 {"error":{"code":"AUTH_UNAUTHENTICATED","message":"Please check your login credentials and try again."},"meta":{"timestamp":"2026-11-17T17:44:36.376Z","version":"v1","requestId":"…"}}
 ```
+
+**Changing the realm:** the import strategy is `IGNORE_EXISTING` — an
+existing realm is never overwritten on restart, so edits to
+`keycloak/import/gts-portal-dev-realm.json` do **not** reach a running
+stack. Recreate the container to re-import:
+`docker compose up -d --force-recreate keycloak` (the dev realm's data store
+lives inside the container — there is no Keycloak volume — so any recreation
+starts fresh from the import file; the log line `Realm 'gts-portal-dev'
+imported` confirms it). Note that `docker compose down -v` wipes the portal
+DB **and** the Keycloak data: after it, re-run `dotnet ef database update`
+(from `backend/`) — registry seeding and the `SeedAdmins` config re-apply at
+the next API start. (A plain `docker compose down` keeps the DB volume but
+also resets Keycloak, for the same no-volume reason.)
 
 ### 4. Run the backend
 
@@ -150,12 +174,15 @@ no CORS setup is needed.
 
 ### 6. Bootstrap the portal admin
 
-Put your identity into `Portal:SeedAdmins` (semicolon-separated) — either the
-Keycloak `sub` claim value or your username; both match at authorization
-time, before first login, and nothing is written to the database. After
-signing in once you can manage roles on every sub-app from the Role Admin
-screen. Prefer `sub` values in any shared environment: usernames can be
-recycled to a different person, a `sub` cannot.
+The committed dev default already ships `Portal:SeedAdmins: dev-admin`, so
+the compose realm's seeded user is the portal admin — nothing to do on the
+local stack. For your own identity (and any shared environment), put it into
+`Portal:SeedAdmins` (semicolon-separated) — either the Keycloak `sub` claim
+value or your username; both match at authorization time, before first
+login, and nothing is written to the database. After signing in once you can
+manage roles on every sub-app from the Role Admin screen. Prefer `sub`
+values in any shared environment: usernames can be recycled to a different
+person, a `sub` cannot.
 
 ## Testing & coverage
 
@@ -203,8 +230,8 @@ with five react-fast-refresh advisory warnings; the build is warning-free.
   coverage artifact.
 - **frontend** — `npm ci` → lint → vitest with coverage (thresholds gate) →
   `npm run build` → coverage artifact.
-- **e2e** — skeleton only, manual-dispatch-only, and it **fails on purpose**
-  until Task 14 wires Playwright + the compose stack.
+- **e2e** — ⏳ pending (Task 14): skeleton only, manual-dispatch-only, and it
+  **fails on purpose** until Task 14 wires Playwright + the compose stack.
 
 **Prerequisite before the first GitHub run:** the `ARTIFACTORY_NPM_TOKEN`
 repository secret (an Artifactory identity token with npm read scope) must
@@ -214,12 +241,13 @@ required status checks for the "block merge on failure" clause to be real.
 
 ## Known limitations (iteration one)
 
-- **No Docker infrastructure yet** — `docker-compose.yml` and the Keycloak
-  realm import do not exist, so auth and the database are unconfirmed
-  against a real Postgres/Keycloak. The integration suite runs on EF
-  InMemory over the real pipeline; the real-database pass (unique-index
-  race on concurrent role upserts, `timestamptz` handling) is deferred to
-  the Docker-gated window.
+- **`directAccessGrantsEnabled: true` on the dev-realm client** — the direct
+  grant (password) flow exists purely as a local-dev convenience for scripted
+  token minting (the verification snippets in this README use it). It
+  weakens the OIDC posture and **must not reach any non-local realm**: the
+  production posture is Keycloak `start` mode with real configuration behind
+  TLS (the authentication standard forbids HTTP authentication endpoints);
+  this realm answers only at `http://localhost:8080`.
 - **E2E pending** (Playwright, Task 14); likewise stylelint, axe
   accessibility scans and Lighthouse CI — none of that tooling is installed
   yet, and CI deliberately does not reference it.

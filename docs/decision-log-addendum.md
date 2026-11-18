@@ -1152,5 +1152,85 @@ recorded decision, so the divergence stays a decision rather than drift.
   authorization handler implementing the Ashley auth patterns
   (`RequireSubAppRole`/`RequireSubAppAdmin`); if an internal feed carrying
   `Ashley.Authentication` is ever reachable, swapping the bearer wiring onto
-  it is mechanical and desirable for standards conformance — follow-up
+  it is mechanical and desirable for standards conformance - follow-up
   recorded for that moment.
+
+## 2026-11-18 — Local infrastructure: live-verified stack and review fixes (Task 2)
+
+Task 2's compose stack (`docker-compose.yml`) and dev realm
+(`keycloak/import/gts-portal-dev-realm.json`) are live on this workstation
+and verified end to end on 2026-11-18: both services up (db healthy), the
+realm imports at container start, OIDC discovery answers 200, a direct-grant
+token carries `aud: gts-portal` with `sub`/`preferred_username` intact,
+`dotnet ef database update` applies the migrations against the real
+container, and the API round-trips a real JWT through `/me` (200). The
+choices and the review fixes, recorded:
+
+- **(a) The Keycloak image is pinned to the 26.x patch `26.8.2`, not the
+  plan's floating `26.0`.** The plan's tag freezes a historical build while
+  26.x keeps moving; pinning the newest patch at authoring time (pulled and
+  verified 2026-11-18) means the dev realm's import semantics and the token
+  shape cannot drift under us between checkouts. Image bumps are deliberate
+  edits to this file, not silent pulls.
+- **(b) The plan's `.env` file was intentionally never created.** The plan
+  listed a gitignored `.env` of dev-only values; the compose file instead
+  inlines those values (Postgres credentials, bootstrap admin), exactly as
+  the plan's own compose sketch does, and nothing references `.env` - so the
+  file would have been a second copy of the same dev-only constants to keep
+  in sync, for zero benefit. Revisit only if a non-inline value appears.
+- **(c) `directAccessGrantsEnabled: true` is a deliberate dev-only
+  convenience, not an oversight.** It lets scripted verification mint a
+  token with one POST (no browser, no PKCE round-trip) - the same call that
+  verified the audience mapper and the API round-trip. It weakens the OIDC
+  posture (ROPC sidesteps the redirect flow) and MUST NOT reach any
+  non-local realm: the production posture is Keycloak `start` mode with real
+  configuration behind TLS - the authentication standard forbids HTTP
+  authentication endpoints - and this realm answers only on
+  `localhost:8080`. The `-dev` realm name is the firewall between the two
+  postures; a realm import without the flag is the only acceptable shape
+  anywhere else.
+- **(d) `defaultClientScopes` extends the plan's `profile,email` with
+  `web-origins`, `basic` and `acr`.** Rationale: Keycloak's `basic` scope
+  carries the `sub` and `sid` protocol mappers - without it the access token
+  loses the claims the app keys on (`sub`/`preferred_username` matching in
+  `SubAppRoleHandler`, DB role lookup by `sub`) and session correlation
+  loses `sid`; `acr` supplies the `acr` claim; `web-origins` populates the
+  `allowed-origins` claim backing the SPA's CORS posture. All verified
+  present in the minted token.
+- **(e) `realm_access` is intentionally ABSENT from tokens.** The `roles`
+  client scope is deliberately NOT in `defaultClientScopes`, so no token
+  carries realm roles - the app resolves roles from its own database plus
+  `Portal:SeedAdmins` (Task 6 decision), and a role copy inside the JWT
+  would be a second source of truth to keep honest. The realm-level
+  `portal-admin` role exists for console visibility only (kept on import;
+  its JSON description now says exactly that, replacing a wording that
+  overstated the role as "belt-and-braces"). Verified: the minted token
+  carries no `realm_access` claim.
+- **(f) `fullScopeAllowed: false` on the client (review fix).** The default
+  `true` fired Keycloak's deprecation warning on every token request
+  (`TokenEndpoint.full-scope-allowed`) and granted the client the full realm
+  role scope it does not use. `false` scopes the client's token claims to
+  its own mappers/scopes - it needs only `sub`, `preferred_username` and
+  `aud`, all still present post-change - and the warning is gone from the
+  logs on a fresh token issuance.
+- **(g) `restart: unless-stopped` on both services and
+  `stop_grace_period: 30s` on keycloak (review fix).** unless-stopped
+  auto-recovers the stack after a host reboot (the engine restarts the
+  containers it finds running) - this stack IS the local dev environment, so
+  a reboot should not demand a manual `docker compose up -d`. The "unless"
+  clause is the escape: an explicit `docker compose down` still stops it
+  durably. The 30s grace period exists because Quarkus's shutdown exceeds
+  compose's 10s default and the default SIGKILL lands mid-shutdown against
+  the in-container H2 dev store - repeated kills can corrupt that store
+  (a corrupted one heals only by container recreation, since keycloak has no
+  volume; the grace period keeps routine stops clean instead).
+- **(h) The IGNORE_EXISTING re-import trap, documented in the README.** The
+  import strategy is `IGNORE_EXISTING`: a realm that already exists in the
+  running store is never overwritten on restart, so edits to the import JSON
+  silently do nothing to a live stack. The remedy is container recreation
+  (`docker compose up -d --force-recreate keycloak`) - the dev realm's store
+  is container-local (no keycloak volume), so a fresh container always boots
+  from the import file. This session applied the (f) change exactly that way
+  and verified it twice: the log line `Realm 'gts-portal-dev' imported` after
+  recreation, and `fullScopeAllowed: false` read back through the admin API.
+  Anyone changing the realm must follow the same path.

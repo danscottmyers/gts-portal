@@ -10,12 +10,24 @@
 # Dev-only credentials are inline by design (the plan): this file never carries
 # production secrets - non-dev configuration comes from Key Vault/environment.
 # `docker compose up -d` from the repo root is the whole loop.
+#
+# Resilience (review fixes, 2026-11-18):
+#   restart: unless-stopped on BOTH services - the stack survives a host
+#   reboot (the engine restarts the containers it finds running), which
+#   matters because this stack IS the local dev environment. `docker compose
+#   down` still stops it durably: unless-stopped means exactly "restart
+#   unless you stopped it on purpose".
+#   stop_grace_period: 30s on keycloak - Quarkus's shutdown exceeds compose's
+#   10s default grace period, so the default would SIGKILL it mid-shutdown,
+#   and repeated kills against the in-container H2 dev store can corrupt it.
+#   30s gives the graceful path room; nothing local needs a sub-30s stop.
 
 name: gts-portal
 
 services:
   db:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: portal
       POSTGRES_PASSWORD: portal-dev
@@ -44,6 +56,10 @@ services:
       - ./keycloak/import:/opt/keycloak/data/import:ro
     ports:
       - "8080:8080"
+    # Same restart posture as db (header comment has the rationale).
+    restart: unless-stopped
+    # Quarkus shutdown exceeds the 10s compose default (header has the rationale).
+    stop_grace_period: 30s
 
 volumes:
   portal-db:
