@@ -1,0 +1,49 @@
+# Local development infrastructure for GTS Portal
+# (docs/plans/2026-11-14-portal-weather-iteration-1.md, Task 2).
+#
+#   db       - Postgres 16, the portal database the EF Core migrations apply to.
+#   keycloak - Keycloak 26.x running the gts-portal-dev realm (imported from
+#              keycloak/import on first start) issuing the JWTs the API
+#              validates: issuer http://localhost:8080/realms/gts-portal-dev,
+#              audience gts-portal (backend/src/Portal.Api/appsettings.Development.json).
+#
+# Dev-only credentials are inline by design (the plan): this file never carries
+# production secrets - non-dev configuration comes from Key Vault/environment.
+# `docker compose up -d` from the repo root is the whole loop.
+
+name: gts-portal
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: portal
+      POSTGRES_PASSWORD: portal-dev
+      POSTGRES_DB: gts_portal
+    ports:
+      - "5432:5432"
+    volumes:
+      - portal-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U portal -d gts_portal"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  keycloak:
+    # Pinned 26.x patch, pulled and verified at authoring time (2026-11-18).
+    # The plan named the floating 26.0 tag; the patch is pinned so the dev
+    # realm import and token shape cannot drift under us.
+    image: quay.io/keycloak/keycloak:26.8.2
+    command: start-dev --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin-dev
+      KC_HTTP_PORT: 8080
+    volumes:
+      - ./keycloak/import:/opt/keycloak/data/import:ro
+    ports:
+      - "8080:8080"
+
+volumes:
+  portal-db:
