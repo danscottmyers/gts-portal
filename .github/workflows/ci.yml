@@ -1,8 +1,10 @@
 # GTS Portal CI — docs/design.md §10: "tests + coverage + accessibility on
 # every PR; block merge on failure."
 #
-# Blocking jobs: backend (build + tests + coverage floors) and frontend
-# (tests + coverage floors + build). Both must be configured as required
+# Blocking jobs: backend (build + filtered tests + coverage floors),
+# backend-real-postgres (build + the Docker-gated real-Postgres tests —
+# GitHub's ubuntu runners ship a Docker engine) and frontend (tests +
+# coverage floors + build). All three must be configured as required
 # status checks in the repo's branch protection once this repository is
 # pushed to GitHub (the repo is local-only as of this commit — the workflow
 # is written to be correct when pushed, and cannot be live-tested here).
@@ -67,9 +69,14 @@ jobs:
       - name: Build (Release, warnings are errors)
         run: dotnet build backend/GTS.Portal.sln --no-restore -c Release -warnaserror --nologo
 
-      - name: Test with coverage (no Docker required — InMemory strategy)
+      # The RequiresDocker!=true filter keeps this job hermetic (no Docker
+      # engine, no Hub pulls): the five Docker-gated real-Postgres tests
+      # ([Trait("RequiresDocker","true")]) are excluded here and run in the
+      # backend-real-postgres job below, the only job that needs Docker.
+      - name: Test with coverage (no Docker required — "RequiresDocker!=true" filter)
         run: >
           dotnet test backend/GTS.Portal.sln --no-build -c Release
+          --filter "RequiresDocker!=true"
           --collect:"XPlat Code Coverage"
           --settings backend/coverage.runsettings
           --results-directory backend/TestResults
@@ -86,6 +93,41 @@ jobs:
           path: backend/TestResults/**/coverage.cobertura.xml
           retention-days: 7
           if-no-files-found: error
+
+  # The real-Postgres confirmation suite: the same build steps as the
+  # backend job, then the five Docker-gated tests against a REAL server —
+  # the deferred Task 7 risks (auto-migrate + seed, unique-index
+  # enforcement, timestamptz round-trip, grant/revoke/audit over real SQL,
+  # the concurrent-PUT race) regression-checked on every PR, because
+  # GitHub's ubuntu runners ship a Docker engine. Coverage floors stay
+  # enforced ONCE, repo-wide, in the backend job (scripts/check-coverage.ps1
+  # unions every project's report — collecting again over the Api.Tests
+  # project alone would enforce floors against a partial union), so this
+  # job only tests. Required-check candidate exactly like backend/frontend.
+  backend-real-postgres:
+    name: backend real-Postgres (build, Docker-gated tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore
+        run: dotnet restore backend/GTS.Portal.sln
+
+      - name: Build (Release, warnings are errors)
+        run: dotnet build backend/GTS.Portal.sln --no-restore -c Release -warnaserror --nologo
+
+      - name: Real-Postgres confirmation tests ("RequiresDocker=true" filter)
+        run: >
+          dotnet test backend/tests/Portal.Api.Tests --no-build -c Release
+          --filter "RequiresDocker=true"
+          --nologo
 
   frontend:
     name: frontend (test, coverage, build)

@@ -104,8 +104,10 @@ The frontend reads its OIDC values from committed, non-secret env vars in
 
 Migrations **are applied automatically at API startup**, ahead of registry
 seeding — starting the backend (step 4) after `docker compose up -d` is the
-whole database bootstrap. The manual tool path remains for applying them by
-hand:
+whole database bootstrap. The manual tool path below is therefore
+VESTIGIAL with auto-migrate on — it is kept as an explicit fallback
+(debugging a half-applied schema, or a scripted environment that must not
+rely on boot-time behavior):
 
 ```powershell
 cd backend
@@ -157,10 +159,11 @@ dotnet run --project backend/src/Portal.Api
 ```
 
 → http://localhost:5000 (the `http` launch profile, Development environment).
-Without Postgres/Keycloak you will see a registry-seed error in the log and
-the app still listens — every protected route answers the 401 envelope above.
-If migrations could not be applied (unreachable database), requests that need
-roles answer 500 envelopes (database errors surface through the global error
+Without Postgres/Keycloak up you will see TWO error lines in the log — the
+migrate failure, then the seed failure (each stage logs its own distinct
+Error line) — and the app still listens: every protected route answers the
+401 envelope above. With an unreachable database, requests that need roles
+answer 500 envelopes (database errors surface through the global error
 middleware — see the decision log): start the stack and restart the backend,
 and the migrate-then-seed re-applies.
 
@@ -189,23 +192,42 @@ person, a `sub` cannot.
 
 ## Testing & coverage
 
-Backend (no Docker needed):
+Backend, no Docker needed (the plain suite — the documented default, and
+what CI's `backend` job runs):
 
 ```powershell
-dotnet test backend/GTS.Portal.sln
+dotnet test backend/GTS.Portal.sln --filter "RequiresDocker!=true"
 ```
 
-164 tests (33 Weather, 24 Core, 107 Api). Coverage with the gate:
+164 tests (33 Weather, 24 Core, 107 Api). The five Docker-gated
+real-Postgres confirmation tests are excluded by that filter; they run
+separately and need a running engine (~1 min — one throwaway
+Testcontainers Postgres on a random port; the compose dev stack's 5432 is
+never touched):
 
 ```powershell
-dotnet test backend/GTS.Portal.sln -c Release --collect:"XPlat Code Coverage" --settings backend/coverage.runsettings --results-directory backend/TestResults
+dotnet test backend/tests/Portal.Api.Tests --filter "RequiresDocker=true"
+```
+
+5 tests: auto-migrate + seed, unique-index enforcement, the `timestamptz`
+round-trip, grant/revoke/audit over real SQL, and the concurrent-PUT race.
+Without a running engine those five fail at container start — so the
+unfiltered run (`dotnet test backend/GTS.Portal.sln`, 169 tests) requires
+Docker too; on a Docker-less machine stick to the filtered default above.
+
+Coverage with the gate:
+
+```powershell
+dotnet test backend/GTS.Portal.sln --filter "RequiresDocker!=true" -c Release --collect:"XPlat Code Coverage" --settings backend/coverage.runsettings --results-directory backend/TestResults
 pwsh scripts/check-coverage.ps1 -ReportsPath backend/TestResults
 ```
 
 The checker unions the per-project cobertura reports and enforces the floors
 once, repo-wide: **80% statements/lines, 75% branches, 80% functions**
 (exit 0 pass, 1 floor missed, 2 misconfiguration). Current numbers:
-**97.1% / 85.9% / 95.5%**. It also prints the critical-surface classes
+**96.9% / 86.0% / 95.5%** (the filtered run above — the Docker-gated
+confirmation tests are not collected here; coverage floors stay enforced
+once, repo-wide). It also prints the critical-surface classes
 (permission resolution, auth policies) against the 95% target — reported
 every run, **not yet gated** (follow-up recorded in the decision log).
 
@@ -229,8 +251,14 @@ with five react-fast-refresh advisory warnings; the build is warning-free.
 `master`:
 
 - **backend** — restore → `dotnet build -c Release -warnaserror` (zero
-  warnings enforced) → tests with coverage → `check-coverage.ps1` gate →
-  coverage artifact.
+  warnings enforced) → tests with coverage, filtered to
+  `RequiresDocker!=true` (no Docker required — the five Docker-gated
+  real-Postgres tests are excluded) → `check-coverage.ps1` gate → coverage
+  artifact.
+- **backend-real-postgres** — the same build steps → the five Docker-gated
+  real-Postgres tests (`--filter "RequiresDocker=true"`). GitHub's
+  ubuntu runners ship a Docker engine, so the confirmation suite runs on
+  every PR; coverage floors are enforced once, in the `backend` job.
 - **frontend** — `npm ci` → lint → vitest with coverage (thresholds gate) →
   `npm run build` → coverage artifact.
 - **e2e** — ⏳ pending (Task 14): skeleton only, manual-dispatch-only, and it
@@ -239,8 +267,9 @@ with five react-fast-refresh advisory warnings; the build is warning-free.
 **Prerequisite before the first GitHub run:** the `ARTIFACTORY_NPM_TOKEN`
 repository secret (an Artifactory identity token with npm read scope) must
 exist — without it every `npm ci` 401s and the frontend job fails. Once the
-repo is pushed, branch protection must mark `backend` and `frontend` as
-required status checks for the "block merge on failure" clause to be real.
+repo is pushed, branch protection must mark `backend`,
+`backend-real-postgres` and `frontend` as required status checks for the
+"block merge on failure" clause to be real.
 
 ## Known limitations (iteration one)
 

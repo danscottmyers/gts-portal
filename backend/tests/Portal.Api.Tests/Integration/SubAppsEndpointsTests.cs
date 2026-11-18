@@ -888,9 +888,10 @@ public class RegistrySeedHostedServiceTests
 
 /// <summary>
 /// The seeder-failure tolerance contract: a host booting against an
-/// UNREACHABLE database logs the seed failure and CONTINUES to start —
-/// <c>dotnet run</c> without Postgres must still answer the 401 challenge
-/// (the smoke contract), never fail the boot.
+/// UNREACHABLE database logs BOTH stage failures — the migrate failure,
+/// then the seed failure (each stage owns its catch) — and CONTINUES to
+/// start: <c>dotnet run</c> without Postgres must still answer the 401
+/// challenge (the smoke contract), never fail the boot.
 /// </summary>
 public class SeederFailureToleranceTests
 {

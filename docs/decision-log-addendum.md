@@ -1316,9 +1316,16 @@ by an observed idempotent boot (below).
     `500/200` observed), and no run produced two 200s: under TestServer
     the two PUTs overlap reliably, so the upsert's read-then-insert race
     is the NORM, not an edge case. The endpoint stays UNCHANGED - this is
-    the accepted iteration-one posture, now pinned by a test that reports
-    the observed status pair at diagnostic verbosity so future runs keep
-    the record checkable.
+    the accepted iteration-one posture, now pinned by a test at the SAFETY
+    level: it asserts that at least one grant lands, that exactly one
+    grant row survives (carrying one of the two REQUESTED roles - not an
+    upsert drift), and that every non-200 answer is the safe
+    `INTERNAL_ERROR` envelope with no exception type or stack trace on the
+    wire. The exact `200/500` pair itself is observed-and-logged at
+    diagnostic verbosity, NOT asserted - a non-overlapping pair
+    legitimately yields two 200s (the second PUT upserts in place) and the
+    assertions accept that too - so future runs keep the record checkable
+    without asserting timing-dependent outcomes.
 - **Surprises, recorded:** (1) Testcontainers 4.16 deprecates the
   parameterless `PostgreSqlBuilder()` - CS0618 is fatal under
   `-warnaserror`, so the image goes in the constructor
@@ -1330,3 +1337,14 @@ by an observed idempotent boot (below).
   factories already state. (3) `NpgsqlConnection`/`PostgresException` are
   consumed transitively (via Portal.Api's provider reference), the same
   posture the Task 3 entry recorded for the EF runtime packages.
+- **The factory-swap block is now copied THREE times - a Task 14
+  obligation, recorded before a fourth copy appears.** The
+  `RemoveAll<DbContextOptions<PortalDbContext>>` + re-`AddDbContext` +
+  test-scheme + JwtBearer challenge/forbid redirect block now exists in
+  `WeatherPortalApiFactory`, `SubAppsPortalApiFactory` and the real-Postgres
+  `RealPostgresPortalApiFactory` (each copy differing only in the provider
+  and its option details; the anonymous and unreachable-database variants
+  deliberately do not swap the DbContext). Task 14's E2E wiring MUST lift
+  the shared pattern into `PortalApiTestFactory` - a protected helper or
+  base-level swaps parameterized by the provider - before the Playwright
+  harness would copy it a fourth time.

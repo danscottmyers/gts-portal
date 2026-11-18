@@ -21,10 +21,14 @@ namespace Portal.Api;
 /// from "registry empty or stale"), both log at Error, and startup
 /// CONTINUES. Failing the boot here would take the whole portal down for
 /// what the request path answers anyway (a 500 envelope from the global
-/// error middleware). The migrate attempt is skipped for non-relational
-/// providers — the test factories swap the DbContext to EF InMemory, where
-/// migrations do not exist and the suites' pinned behavior must not change.
-/// No work happens on stop.
+/// error middleware). The DI scope and its <see cref="PortalDbContext"/> are
+/// resolved once, BEFORE both guarded stages, and shared by them — that
+/// resolution is plain DI wiring which cannot reflect database reachability
+/// (no connection is opened until the first real command), so each catch
+/// guards exactly the code that can touch the database. The migrate attempt
+/// is skipped for non-relational providers — the test factories swap the
+/// DbContext to EF InMemory, where migrations do not exist and the suites'
+/// pinned behavior must not change. No work happens on stop.
 ///
 /// Production note (P6M): app-side migrate-on-start is the iteration-one
 /// posture. A deployment that ever runs more than one replica against the

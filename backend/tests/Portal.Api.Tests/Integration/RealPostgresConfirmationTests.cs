@@ -379,7 +379,11 @@ public class RealPostgresConfirmationTests : IClassFixture<RealPostgresFixture>
         var db = scope.ServiceProvider.GetRequiredService<PortalDbContext>();
         var grants = await db.UserSubAppRoles.AsNoTracking()
             .Where(role => role.UserSub == "race-user").ToListAsync();
-        grants.Should().ContainSingle();
+        // The surviving row must carry one of the two REQUESTED roles —
+        // a landed PUT is an upsert of its own request, never a drift into
+        // some other role value.
+        grants.Should().ContainSingle().Which.Role.Should()
+            .BeOneOf(SubAppRole.Viewer, SubAppRole.Contributor);
         (await db.AuditLogEntries.AsNoTracking()
             .CountAsync(audit => audit.Target == "weather:race-user"))
             .Should().Be(successes);
