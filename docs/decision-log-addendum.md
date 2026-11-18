@@ -1348,3 +1348,198 @@ by an observed idempotent boot (below).
   the shared pattern into `PortalApiTestFactory` - a protected helper or
   base-level swaps parameterized by the provider - before the Playwright
   harness would copy it a fourth time.
+
+## 2026-11-18 - E2E, accessibility, stylelint and Lighthouse (Task 14, iteration one's final task)
+
+The last task of the plan, executed against the LIVE stack (compose up,
+API on :5000, Vite on :5173). What was built, chosen and - in two cases -
+discovered:
+
+### Part 1 - the factory lift (the recorded obligation, honored first)
+
+- **`PortalApiTestFactory` gained four opt-in helpers:**
+  `SwapPortalDbContext(builder, configure)` (RemoveAll + re-AddDbContext +
+  the `ManyServiceProvidersCreatedWarning` ignore), `UseTestAuthScheme`
+  (registers the header-driven TestAuthHandler scheme),
+  `RouteAuthOutcomesToJwtBearer` (the challenge/forbid redirect PostConfigure
+  that lets suites observe the production envelope writers) and
+  `UseSeedAdmins` (the `Portal:SeedAdmins` test-realm pair). The three
+  whole copies are gone: `WeatherPortalApiFactory`, `SubAppsPortalApiFactory`
+  and `RealPostgresPortalApiFactory` now compose the helpers, and so does
+  `AuthenticatedPortalApiFactory`'s partial copy (scheme-only - its suites
+  pin data shapes, not the 401/403 envelopes, so it deliberately does NOT
+  call the redirect helper). One behavioral delta, benign and recorded:
+  `AuthenticatedPortalApiFactory`'s DbContext swap now ALSO ignores
+  `ManyServiceProvidersCreatedWarning` like every other variant - strictly
+  safer (the warning only ever threw when not ignored), and the class
+  builds at most a handful of hosts anyway.
+- **`SeedAdminSub` moved off `WeatherPortalApiFactory` to the neutral
+  base** (with `SeedAdminUsername` beside it): three factories and two test
+  files referenced the weather factory's constant; the value lives with the
+  auth-test infrastructure that configures it. `SubAppsEndpointsTests`' own
+  `AdminSub` constant re-points at it. `AnonymousPortalApiFactory`'s
+  special posture (removes ALL hosted services, swaps nothing) is untouched.
+- Suites after the lift: 164 non-Docker + 5 Docker-gated, all green.
+
+### Part 2 - the Playwright harness and what the first full-stack run surfaced
+
+- **Five projects, not two:** desktop 1280x800 on Chromium, Firefox AND
+  WebKit, plus iPhone 13 (390x844) on Chromium and WebKit (WebKit ≈ iOS
+  Safari, the phone the 16px-input rule exists for). WebKit installed fine
+  on this Windows workstation (27.2, playwright build 2388) - no WebKit
+  fallback to record. `workers: 2` is safe because the ONLY
+  server-state-writing flow (Role Admin's grant/revoke) targets a
+  **per-project userSub** (`e2e-<project>-sub`): two projects can never
+  race the same `user_sub_app_roles` row - the exact concurrent-PUT unique
+  -index race the real-Postgres suite pinned. Retries: 1 on CI, 0 locally.
+- **Storage-state reuse was considered and rejected:** the OIDC user store
+  is `sessionStorage`, which Playwright's `storageState` does NOT capture,
+  so a saved session would not survive context reuse - every test pays the
+  real Keycloak PKCE redirect (~2-4s), which keeps each test an honest
+  from-scratch journey.
+- **The browser-level geolocation mock drives the real seam, as designed.**
+  `test.use({ geolocation, permissions: ['geolocation'] })` with Bentonville
+  town square (36.3525, -94.2188); `useGeolocation` reads
+  `navigator.geolocation` at call time, so the context mock injects cleanly.
+- **E2E finding (environmental, recorded): a bare "Bentonville" can never
+  resolve in the search fallback.** The Census Geocoder's
+  `locations/onelineaddress` API matches STREET addresses only - verified
+  live through the API: `Bentonville, AR` → 0 results, `1400 SE Walton
+  Blvd, Bentonville, AR` → 1. The task sketch's "type Bentonville → pick
+  result" premise does not hold against the real upstream, and the app is
+  behaving CORRECTLY (the no-results state). The spec therefore asserts the
+  no-results state for the bare city name AND completes the journey with a
+  street address.
+- **E2E finding (engine, fixed in the spec): Firefox hangs the
+  geolocation denial.** With no permission granted, Firefox's headless
+  permission prompt PENDS forever (Playwright exposes no deny API for
+  Firefox), so `getCurrentPosition` never resolves and the page sits in
+  `locating`. Chromium/WebKit auto-deny and need nothing. The spec's
+  beforeEach stubs `navigator.geolocation` through `addInitScript` on
+  Firefox only - the same seam the app reads - with an error callback
+  carrying PERMISSION_DENIED.
+- **E2E finding (engine + tool, the sharpest one): axe 4.14 crashes the
+  Firefox 159 content process on the role-admin page, ~40-50% of runs.**
+  Symptom: `frame.evaluate: Page crashed`, sometimes surfacing one action
+  later as `locator.fill: Page crashed`; the browser stderr showed
+  `GFX1-: RenderCompositorSWGL failed mapping default framebuffer`. The
+  bisect chain (journey-without-axe: 8/8 green; axe on other pages: 5/5
+  green; subsets and prefs: dead ends) ended at an upstream report filed
+  six days earlier: dequelabs/axe-core#5549 - axe 4.14.0 reads the ARIA
+  element-reflection property `ariaLabelledByElements`, and **Firefox 159
+  (Playwright build 1572) crashes the content process when that property
+  is read**, reproduced upstream on Linux CI and Windows. The role-admin
+  page is the only page in the portal using `aria-labelledby` (the two
+  section headings), which is why only its scan crashed. Fix pending
+  upstream (attribute-first read, axe-core#5561, not yet released).
+  Resolution: `@axe-core/playwright` pinned EXACTLY **4.12.1** (the
+  pre-reflection read) - stress-verified 10/10 green on the exact
+  scenario that crashed ~50% with 4.14.0 - with an upgrade note: move to
+  the first release carrying #5561 and delete the pin. No app code was
+  weakened; the scan keeps FULL coverage on every engine.
+- Results: **35 passed, 5 viewport-conditional skips, 0 failures** across
+  all five projects (~2.3 min, workers 2). `scripts/run-e2e.ps1` +
+  `npm run e2e` / `e2e:headed` / `e2e:stack` orchestrate
+  compose-if-down → API → Vite → Playwright and tear down ONLY what the
+  script started (an already-running dev stack stays up).
+
+### Part 3 - axe, stylelint, Lighthouse
+
+- **axe helper:** `checkA11y(page, label, testInfo)` scans the WCAG 2.x
+  A/AA tag set with the zero-CRITICAL policy; criticals fail with rule id +
+  selectors, and ALL violations (any impact) attach to the HTML report as
+  JSON, so non-critical debt is visible without failing. The
+  best-practice tag set is deliberately out of scope for iteration one
+  (recorded): the design's gate is WCAG A/AA criticals.
+- **axe found zero critical violations** on all four scanned surfaces
+  (Home signed-in, Weather report in both geolocation and search states,
+  Role Admin, 404) across all five projects.
+- **Lighthouse found one real gap axe's tag set did not:** the signed-out
+  surface rendered NO `<main>` landmark (`landmark-one-main`, weight 3).
+  Fixed in the app, not the config: `AdsAuthOverlay` (the shell's
+  whole-portal sign-in gate AND the guards' denial/failure surface) now
+  renders `<main>` as its root - it genuinely REPLACES the page's primary
+  content wherever it renders - and the shell's and guard's loading
+  skeletons are wrapped in `<main>` too. The ErrorBoundary already had
+  one. Result: **every reachable state renders exactly one main
+  landmark**, and the 148-test frontend suite passed unchanged.
+- **Measured Lighthouse numbers (mobile, 3 runs, signed-out shell):**
+  performance 100, accessibility 100, best-practices 100 (LCP 0.8s, TBT
+  0ms, CLS ~0.001) - BEFORE the landmark fix a11y measured 96. The plan's
+  ≥90 floors are asserted as BLOCKING errors in `lighthouserc.json`; the
+  warn-posture contingency was NOT needed, and is recorded here only as
+  the alternative that was prepared for (a backend-dependent TBT dip).
+  The measured surface is the honest static shape: the app fires no API
+  call before sign-in (pinned by `App.test.tsx`), so the auth gate IS the
+  page.
+- **Build-time env discovery (Lighthouse would have lied otherwise):**
+  `vite build` runs in production mode and does NOT read the committed
+  `.env.development`, so a plain `npm run build` produces a bundle whose
+  `lib/oidc` loud-guard throws at boot - a BLANK page. `npm run build` is
+  green either way; only the RUNTIME shows it. The Lighthouse path
+  (scripts/run-lighthouse.ps1 and the CI job) therefore sets the two
+  committed dev values (`VITE_OIDC_AUTHORITY`, `VITE_OIDC_CLIENT_ID`) on
+  the build step. The P6M build-time env contract (design §11) already
+  requires exactly this; only the local-static-build case was a trap.
+- **stylelint rule set** (16.26.1 + config-standard 39, both exact-pinned
+  after the first attempt at stylelint 17 hit its formatting-rule
+  removal): `selector-class-pattern` enforces the ads BEM shape
+  (`^ads-[a-z0-9]+(-[a-z0-9]+)*(__elem)?(--mod)?$`), `keyframes-name-pattern`
+  the same prefix, `declaration-property-value-disallowed-list` bans raw
+  hex/rgb(a)/hsl(a)/color-mix/hwb on the color-bearing properties
+  (color, background, background-color, border-color and longhands,
+  outline-color, accent-color, text-decoration-color, fill, stroke,
+  box-shadow) with the `:root` token block exempted by ONE
+  stylelint-disable/enable pair - the block is the single exempt region
+  by design. `declaration-no-important` is clean (the corpus has none),
+  and **two-space indentation is enforced by a repo-local plugin**
+  (`frontend/tools/stylelint/gts-indent-2-spaces.mjs`, AST-based so
+  comment continuation text and multiline value continuations are not
+  false positives) because core stylelint dropped its formatting rules in
+  v16 and `stylelint-config-stylistic` is NOT on the Ashley Artifactory
+  npm feed (404, verified 2026-11-18). Rules that fight the corpus's
+  documented conventions are explicitly disabled, not silently loosened:
+  full-form hex and 0-1 alpha in the token block (palette readability),
+  `min-width:` media syntax (the mobile standard's own notation),
+  camelCase `currentColor` and font-stack keywords, the early shared
+  focus-ring rule that trips `no-descending-specificity`. The gate was
+  proven in BOTH directions: the committed corpus is clean (exit 0) and a
+  scratch violation file produced exactly the expected eight errors.
+  Known, accepted gap: CSS named colors (`color: red`) are not banned -
+  out of the recorded "raw values" scope (hex + functional notations);
+  the corpus uses none.
+- **Named-color note aside, the corpus needed ZERO stylelint fixes** - the
+  Task 12/13 token discipline held up under enforcement.
+
+### CI wiring
+
+- **The exiting-1 e2e skeleton is replaced by the real job** (dispatch-only
+  for iteration one): a `postgres:16-alpine` service container on the
+  compose credentials; **Keycloak 26.8.2 as a step-launched container**
+  because GitHub service containers cannot pass `start-dev --import-realm`
+  arguments - the repo's realm file is mounted exactly as compose mounts
+  it; wait-for-discovery and wait-for-API loops (the API step sets
+  `ASPNETCORE_ENVIRONMENT=Development` explicitly - the
+  `--no-launch-profile` lesson from this same session: Production mode
+  fails WeatherOptions' fail-fast validation); `npm ci` + `npm run build`
+  (which typechecks the E2E specs via `tsconfig.e2e.json`, now part of
+  `tsc -b`) + `npx playwright install --with-deps` + Vite in the
+  background + `npx playwright test`; report and traces upload on failure.
+  **Dispatch-gated, not PR-blocking, for iteration one** - the Keycloak
+  container start and the five-browser matrix need one live validation
+  run that only a push can provide; the first push validates it, and
+  promoting it to `pull_request` afterwards is a settings change, not a
+  code change. **axe rides this job** (the scans are embedded in the E2E
+  specs) and inherits its gating - design §10's "accessibility on every
+  PR" is therefore PARTIALLY live for iteration one: the WCAG A/AA
+  criticals gate on the PR jobs is stylelint + the unit-suite assertions;
+  the browser-level axe gate ships dispatch-gated. Recorded as accepted
+  for iteration one.
+- **stylelint joined the frontend job** as a blocking step (cheap,
+  deterministic, no browsers). **The lighthouse job is dispatch-only with
+  `continue-on-error: true`** - advisory for iteration one: local runs
+  measure 100/100/100, but shared runners can dip performance on noise,
+  and the first live validation should not red on it. Promote to blocking
+  once the numbers are observed in CI. No nightly `schedule` cron was
+  added - it would fire before the first manual validation proves the
+  stack wiring; add it with the first successful dispatch run.

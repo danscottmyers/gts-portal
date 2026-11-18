@@ -11,15 +11,17 @@ frontend is React + TypeScript (Vite).
 - **Authoritative spec:** [`docs/design.md`](docs/design.md)
 - **Deviations and locked-in choices:** [`docs/decision-log-addendum.md`](docs/decision-log-addendum.md)
 
-> **Status — iteration one, Docker stack live-verified.** The plan-Task-2
-> local infrastructure exists and runs on this workstation (2026-11-18):
-> `docker-compose.yml` (Postgres 16 + Keycloak 26.8.2, dev realm import) is
-> up via `docker compose up -d` (db healthy), the realm imports, discovery
-> answers 200, the EF migrations apply against the real Postgres container,
-> and the API round-trips a real Keycloak JWT through `/me` (200). The
-> commands below are the ones that were run. Only the steps that still need
-> something not yet built — the Playwright E2E run, the CI live run — keep
-> the **⏳** marker.
+> **Status — iteration one, Docker stack and E2E live-verified.** The
+> plan-Task-2 local infrastructure exists and runs on this workstation
+> (2026-11-18): `docker-compose.yml` (Postgres 16 + Keycloak 26.8.2, dev
+> realm import) is up via `docker compose up -d` (db healthy), the realm
+> imports, discovery answers 200, the EF migrations apply against the real
+> Postgres container, the API round-trips a real Keycloak JWT through `/me`
+> (200), and the **Playwright E2E suite, axe scans, stylelint and Lighthouse
+> all run green against that stack** (35 E2E runs across five
+> browser/viewport projects; Lighthouse 100/100/100). The commands below are
+> the ones that were run. Only the **CI live run** still needs something not
+> yet possible locally (a push to GitHub) and keeps the **⏳** marker.
 
 ## Prerequisites
 
@@ -53,11 +55,16 @@ GTS Portal/
 │       ├── features/                  # home, weather, role-admin (+ shared registry.ts)
 │       ├── lib/                       # API client, permissions, oidc
 │       ├── styles/ads.css             # Ashley design-system classes (local implementation)
+│       ├── e2e/                       # Playwright specs + shared helpers (real-stack journeys)
+│       ├── tools/stylelint/           # repo-local gts-indent-2-spaces plugin
 │       └── test/                      # vitest setup
+│   (plus playwright.config.ts, .stylelintrc.json, lighthouserc.json)
 ├── docs/                              # design.md, decision-log-addendum.md, plans/
 ├── docker-compose.yml                 # dev stack: Postgres 16 + Keycloak 26.8.2 (restart: unless-stopped)
 ├── keycloak/import/                   # dev realm: gts-portal-dev-realm.json (imported on first start)
 ├── scripts/check-coverage.ps1         # backend coverage gate
+├── scripts/run-e2e.ps1                # E2E orchestration: compose-if-down, API, Vite, Playwright
+├── scripts/run-lighthouse.ps1         # Lighthouse: build with OIDC env, assert >= 90/category
 └── .github/workflows/ci.yml
 ```
 
@@ -242,8 +249,66 @@ npm run test -- --coverage # floors 80/75/80/80 live in vite.config.ts
 Current coverage: **94.85% statements / 89.26% branches / 94.7% functions /
 96.56% lines**. A threshold violation exits non-zero.
 
-`npm run lint` (oxlint) and `npm run build` must also pass — lint exits 0
-with five react-fast-refresh advisory warnings; the build is warning-free.
+`npm run lint` (oxlint), `npm run stylelint` and `npm run build` must also
+pass - lint exits 0 with five react-fast-refresh advisory warnings; stylelint
+and the build are clean. Stylelint enforces the ads stylesheet's rules:
+`ads-` BEM class naming (block `__`element `--`modifier), **no raw color
+values outside the `:root` token block** (hex, `rgb(a)`, `hsl(a)`,
+`color-mix`, `hwb` - the token block is the one exempt region; raw layout
+lengths are deliberately allowed, see the decision log), no `!important`,
+and two-space indentation (the last via the repo-local
+[`frontend/tools/stylelint/gts-indent-2-spaces.mjs`](frontend/tools/stylelint/gts-indent-2-spaces.mjs)
+plugin, because core stylelint dropped its formatting rules in v16 and the
+stylistic config package is not on the org npm feed).
+
+## E2E + accessibility + Lighthouse
+
+The Playwright suite is the iteration's first full-stack test: real
+Keycloak sign-in (PKCE in the visible browser page), real API, real
+Postgres roles, real NWS/Census upstreams. It assumes a RUNNING stack and
+starts nothing itself; `scripts/run-e2e.ps1` orchestrates that (compose
+if down, API and Vite if not listening, Playwright, then stops only what
+it started):
+
+```powershell
+# from the repo root (or: cd frontend; npm run e2e:stack)
+pwsh scripts/run-e2e.ps1                       # full matrix
+pwsh scripts/run-e2e.ps1 -- --project=desktop-chromium --headed
+```
+
+- Matrix: desktop 1280x800 on **Chromium, Firefox and WebKit**; iPhone 13
+  (390x844) on **Chromium and WebKit** - five projects, one shared
+  `signIn` journey each run. 35 passing runs, 5 viewport-conditional
+  skips (the hamburger test runs on mobile projects only and its
+  desktop-nav counterpart on desktop projects only).
+- Specs: `e2e/portal.spec.ts` (signed-out gate, Home card + role badge,
+  404, hamburger/inline nav), `e2e/weather.spec.ts` (mocked browser
+  geolocation driving the real `useGeolocation` seam; denied-geolocation
+  search fallback including the no-results state), `e2e/role-admin.spec.ts`
+  (grant settles, two-step revoke removes).
+- The geolocation **mock** is Playwright's context-level
+  `geolocation` + `grantPermissions(['geolocation'])`; the app reads
+  `navigator.geolocation` at call time, so the browser mock drives the
+  real seam. Bentonville (36.3525, -94.2188) is the mocked position.
+- The **search** fallback must use a street address
+  (`1400 SE Walton Blvd, Bentonville, AR`): the Census geocoder's
+  one-line-address API only matches street addresses, so a bare city name
+  is the app's no-results state (asserted too), not a failure.
+- **axe** scans ride the specs (`@axe-core/playwright`, zero-CRITICAL
+  policy, WCAG 2.x A/AA tag set) on Home, Weather (both report states),
+  Role Admin and the 404; every violation of any impact is attached to
+  the HTML report. `@axe-core/playwright` is pinned to exactly **4.12.1**
+  until upstream ships axe-core#5561 - see the decision log (axe 4.14
+  reads the `ariaLabelledByElements` reflection property, which crashes
+  the Firefox 159 content process).
+- **Lighthouse** runs against the built static bundle (the signed-out
+  shell is the honest surface: the app fires no API call before
+  sign-in). `pwsh scripts/run-lighthouse.ps1` builds with the OIDC env
+  baked in and asserts per `frontend/lighthouserc.json`:
+  performance/accessibility/best-practices >= 90, measured
+  **100/100/100**. (`vite build` does not read `.env.development`; without
+  the two OIDC values the built app throws at boot and Lighthouse would
+  measure a blank page.)
 
 ## CI
 
@@ -261,8 +326,20 @@ with five react-fast-refresh advisory warnings; the build is warning-free.
   every PR; coverage floors are enforced once, in the `backend` job.
 - **frontend** — `npm ci` → lint → vitest with coverage (thresholds gate) →
   `npm run build` → coverage artifact.
-- **e2e** — ⏳ pending (Task 14): skeleton only, manual-dispatch-only, and it
-  **fails on purpose** until Task 14 wires Playwright + the compose stack.
+- **e2e** — full Playwright matrix against a REAL stack, **dispatch-only
+  for iteration one**: a `postgres:16-alpine` service container, Keycloak
+  26.8.2 started as a step-launched container with the repo's dev realm
+  mounted (GitHub service containers cannot pass `start-dev
+  --import-realm` arguments), the built API and the Vite dev server in
+  the background, then `npx playwright test`. Report + traces upload on
+  failure. The first push validates the job live; promoting it to
+  `pull_request` afterwards is a branch-protection/settings change. The
+  axe scans ride this job (they are embedded in the E2E specs) and so
+  inherit its gating.
+- **lighthouse** — dispatch-only, `continue-on-error` **advisory for
+  iteration one**: Lighthouse CI over the built bundle, asserting the same
+  >= 90 floors as the local script. Local runs measure 100/100/100; the
+  job stays advisory until the numbers are seen on shared CI runners.
 
 **Prerequisite before the first GitHub run:** the `ARTIFACTORY_NPM_TOKEN`
 repository secret (an Artifactory identity token with npm read scope) must
@@ -280,9 +357,15 @@ repo is pushed, branch protection must mark `backend`,
   production posture is Keycloak `start` mode with real configuration behind
   TLS (the authentication standard forbids HTTP authentication endpoints);
   this realm answers only at `http://localhost:8080`.
-- **E2E pending** (Playwright, Task 14); likewise stylelint, axe
-  accessibility scans and Lighthouse CI — none of that tooling is installed
-  yet, and CI deliberately does not reference it.
+- **E2E/a11y/Lighthouse are locally validated but not yet CI-live.** The
+  Playwright suite (35 passing runs across five browser/viewport projects),
+  the axe scans (zero criticals) and Lighthouse (100/100/100) all run green
+  against the local stack on this workstation; the CI `e2e`/`lighthouse`
+  jobs are dispatch-gated and advisory respectively, so **the first push to
+  GitHub is their live validation**. The axe scan rides `@axe-core/playwright`
+  pinned to exactly 4.12.1 until axe-core#5561 ships (see the decision log),
+  and the geolocation-denied path is stubbed at the `navigator.geolocation`
+  seam on Firefox only (its headless permission prompt pends forever).
 - **No PWA/offline support**, by explicit non-goal.
 - **No deployment manifests** — configuration is P6M-shaped (providers only,
   Key Vault on P6M), but nothing deploys anywhere yet.
