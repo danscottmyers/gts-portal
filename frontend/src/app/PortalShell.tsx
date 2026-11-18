@@ -78,12 +78,12 @@ export function PortalShell() {
 
   if (permissions.loading) {
     return (
-      <div className="ads-container" role="status" aria-busy="true" data-testid="shell-loading">
+      <main className="ads-container" role="status" aria-busy="true" data-testid="shell-loading">
         <span className="ads-visually-hidden">Loading the portal…</span>
         <div className="ads-skeleton ads-skeleton--text" />
         <div className="ads-skeleton ads-skeleton--text" />
         <div className="ads-skeleton ads-skeleton--text" />
-      </div>
+      </main>
     );
   }
 

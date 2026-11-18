@@ -1,0 +1,41 @@
+{
+  "$schema": "./node_modules/stylelint/schema.json",
+  "extends": ["stylelint-config-standard"],
+  "plugins": ["./tools/stylelint/gts-indent-2-spaces.mjs"],
+  "rules": {
+    "gts/indent-2-spaces": true,
+    "declaration-no-important": true,
+    "keyframes-name-pattern": "^ads-[a-z0-9]+(-[a-z0-9]+)*$",
+    "selector-class-pattern": "^ads-[a-z0-9]+(?:-[a-z0-9]+)*(?:__[a-z0-9]+(?:-[a-z0-9]+)*)?(?:--[a-z0-9]+(?:-[a-z0-9]+)*)?$",
+    "selector-id-pattern": "^ads-[a-z0-9]+(?:-[a-z0-9]+)*$",
+
+    "declaration-property-value-disallowed-list": {
+      "/^(color|background|background-color|border(-[a-z]+)*-color|outline-color|accent-color|text-decoration-color|fill|stroke|box-shadow)$/": [
+        "/#[0-9a-fA-F]{3,8}\\b/",
+        "/\\brgba?\\(/",
+        "/\\bhsla?\\(/",
+        "/\\bcolor-mix\\(/",
+        "/\\bhwb\\(/"
+      ]
+    },
+
+    "media-feature-range-notation": "prefix",
+
+    "property-no-vendor-prefix": [
+      true,
+      {
+        "ignoreProperties": ["text-size-adjust", "backdrop-filter"]
+      }
+    ],
+
+    "color-hex-length": null,
+    "color-function-notation": null,
+    "color-function-alias-notation": null,
+    "alpha-value-notation": null,
+    "custom-property-empty-line-before": null,
+    "comment-empty-line-before": null,
+    "value-keyword-case": null,
+    "no-descending-specificity": null
+  },
+  "defaultSeverity": "error"
+}

@@ -1,18 +1,35 @@
-# GTS Portal CI — docs/design.md §10: "tests + coverage + accessibility on
+# GTS Portal CI - docs/design.md §10: "tests + coverage + accessibility on
 # every PR; block merge on failure."
 #
 # Blocking jobs: backend (build + filtered tests + coverage floors),
-# backend-real-postgres (build + the Docker-gated real-Postgres tests —
+# backend-real-postgres (build + the Docker-gated real-Postgres tests -
 # GitHub's ubuntu runners ship a Docker engine) and frontend (tests +
-# coverage floors + build). All three must be configured as required
-# status checks in the repo's branch protection once this repository is
-# pushed to GitHub (the repo is local-only as of this commit — the workflow
-# is written to be correct when pushed, and cannot be live-tested here).
+# coverage floors + build + stylelint). All three must be configured as
+# required status checks in the repo's branch protection once this
+# repository is pushed to GitHub (the repo is local-only as of this
+# commit - the workflow is written to be correct when pushed, and cannot
+# be live-tested here).
 #
-# Deferred to Task 14 (wired then, deliberately absent now): the e2e job
-# body (Playwright + docker compose stack), stylelint, jest-axe/axe scans
-# and Lighthouse CI — none of those exist in the repo yet, and a CI job
-# that references tooling that is not installed would be a lying green.
+# Dispatch-gated jobs (workflow_dispatch only, Task 14):
+#   e2e        - the full Playwright matrix against a REAL stack: a postgres
+#                service container, a step-launched Keycloak 26.8.2 with
+#                the repo's dev realm, the built API and the Vite dev
+#                server. Manual-dispatch only for iteration one: the
+#                Keycloak container start + the five-browser matrix need a
+#                live validation run that only a push can provide (there
+#                is no local GitHub runner here). The first push validates
+#                the job; promoting it to pull_request afterwards is a
+#                settings change, not a code change. axe rides this job -
+#                the a11y scans are embedded in the E2E specs (zero
+#                CRITICAL policy), so a11y inherits the e2e job's gating
+#                (design §10 wanted it on every PR; recorded as gated for
+#                iteration one).
+#   lighthouse - Lighthouse CI over the built static bundle (dispatch-only,
+#                continue-on-error for iteration one: local runs measure
+#                100/100/100 on the signed-out shell, but shared CI runners
+#                can dip performance on noise, and a red advisory job
+#                during the first live CI validation would be noise, not
+#                signal. Recorded in docs/decision-log-addendum.md).
 #
 # Coverage enforcement design (docs/decision-log-addendum.md, 2026-11-17):
 # coverlet.collector can only carry ONE threshold value for every listed
@@ -33,8 +50,8 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
-  # The deferred e2e job below is manual-trigger only; workflow_dispatch
-  # also re-runs backend/frontend, which is harmless (and occasionally
+  # workflow_dispatch also drives the dispatch-gated jobs (e2e, lighthouse)
+  # and re-runs backend/frontend, which is harmless (and occasionally
   # useful for a full manual run).
   workflow_dispatch:
 
@@ -173,6 +190,15 @@ jobs:
       - name: Lint (oxlint)
         run: npm run lint
 
+      # Task 14: the ads stylesheet's gates - `ads-` BEM class naming, no
+      # raw color values outside the :root token block, no !important,
+      # two-space indentation (the last via the repo-local
+      # tools/stylelint/gts-indent-2-spaces.mjs plugin; core stylelint
+      # dropped its formatting rules in v16 and the stylistic config
+      # package is not on the org feed). Blocking, same tier as oxlint.
+      - name: Stylelint (ads.css naming, tokens, no-important, indentation)
+        run: npm run stylelint
+
       # Thresholds live in vite.config.ts (coverage.thresholds): a floor
       # violation exits non-zero and fails the job.
       - name: Test with coverage
@@ -191,23 +217,202 @@ jobs:
           if-no-files-found: error
 
   e2e:
-    # DEFERRED to Task 14 — the skeleton only. Task 14 replaces the
-    # placeholder with the real job: Playwright against the docker compose
-    # stack (Postgres + Keycloak + API + frontend). Playwright is NOT
-    # installed here; until Task 14 wires it, a manual dispatch fails loudly
-    # rather than reporting a green over an empty suite.
-    name: e2e (deferred — Task 14 wires Playwright + compose stack)
+    # The real Task 14 job: the Playwright matrix against a REAL stack.
+    # Manual-dispatch only for iteration one (see the header comment) -
+    # the first push validates it live.
+    name: e2e (Playwright, full stack)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     if: github.event_name == 'workflow_dispatch'
+    services:
+      # The API's Postgres, on the compose stack's credentials and image.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: portal
+          POSTGRES_PASSWORD: portal-dev
+          POSTGRES_DB: gts_portal
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U portal -d gts_portal"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Not wired yet (Task 14)
+      # Keycloak CANNOT be a service container: GitHub service containers
+      # cannot pass command arguments, and Keycloak needs
+      # `start-dev --import-realm`. It runs as a step-launched container
+      # instead, mounting the repo's dev realm exactly as compose does.
+      - name: Start Keycloak 26.8.2 with the dev realm import
         run: |
-          echo "The e2e suite is not wired yet — Task 14 adds Playwright and" \
-               "the docker compose stack (Postgres, Keycloak, API, frontend)." \
-               "This placeholder fails on purpose so a manual dispatch cannot" \
-               "report success over an empty suite."
+          docker run -d --name keycloak \
+            -p 8080:8080 \
+            -e KC_BOOTSTRAP_ADMIN_USERNAME=admin \
+            -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin-dev \
+            -e KC_HTTP_PORT=8080 \
+            -v "${{ github.workspace }}/keycloak/import:/opt/keycloak/data/import:ro" \
+            quay.io/keycloak/keycloak:26.8.2 \
+            start-dev --import-realm
+
+      - name: Wait for Keycloak discovery
+        run: |
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" \
+              http://localhost:8080/realms/gts-portal-dev/.well-known/openid-configuration || true)
+            if [ "$code" = "200" ]; then
+              echo "Keycloak is answering (attempt $i)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Keycloak did not answer in time - container logs:"
+          docker logs keycloak
           exit 1
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore
+        run: dotnet restore backend/GTS.Portal.sln
+
+      - name: Build (Release, warnings are errors)
+        run: dotnet build backend/GTS.Portal.sln --no-restore -c Release -warnaserror --nologo
+
+      # ASPNETCORE_ENVIRONMENT is REQUIRED (not just the launch profile):
+      # without it the host starts as Production and WeatherOptions'
+      # fail-fast validation stops the API (observed locally, 2026-11-18).
+      - name: Run the API in the background
+        run: |
+          ASPNETCORE_ENVIRONMENT=Development \
+            dotnet run --project backend/src/Portal.Api --no-build -c Release \
+            --urls http://localhost:5000 &
+          echo $! > /tmp/portal-api.pid
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:5000/api/v1/subapps || true)
+            if [ "$code" != "000" ]; then
+              echo "API is answering (HTTP $code, attempt $i)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "API did not answer in time"
+          exit 1
+
+      # Same Node/registry wiring as the frontend job (the org npm feed
+      # requires auth; ARTIFACTORY_NPM_TOKEN must exist as a repo secret).
+      - name: Setup Node 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+          registry-url: 'https://ashleyfurniture.jfrog.io/artifactory/api/npm/ashley-npm/'
+
+      - name: Install (npm ci)
+        working-directory: frontend
+        run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.ARTIFACTORY_NPM_TOKEN }}
+
+      # Also typechecks the E2E specs (tsconfig.e2e.json is part of tsc -b).
+      - name: Build the frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Install Playwright browsers (+ OS deps)
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium firefox webkit
+
+      - name: Start Vite in the background
+        working-directory: frontend
+        run: |
+          npm run dev &
+          echo $! > /tmp/portal-vite.pid
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:5173/ || true)
+            if [ "$code" = "200" ]; then
+              echo "Vite is answering (attempt $i)"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Vite did not answer in time"
+          exit 1
+
+      - name: Run Playwright
+        working-directory: frontend
+        run: npx playwright test
+
+      - name: Upload Playwright report and traces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  lighthouse:
+    # Lighthouse CI over the built static bundle - the signed-out shell is
+    # the honest surface (the app boots with no backend and fires no API
+    # call; pinned by app/__tests__/App.test.tsx). Dispatch-only and
+    # ADVISORY (continue-on-error) for iteration one: local runs measure
+    # 100/100/100, but shared CI runners can dip performance on noise, and
+    # the first live validation should not red on it. Recorded in the
+    # decision log; promote to blocking after the numbers stabilize in CI.
+    name: lighthouse (advisory, dispatch-only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: github.event_name == 'workflow_dispatch'
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+          registry-url: 'https://ashleyfurniture.jfrog.io/artifactory/api/npm/ashley-npm/'
+
+      - name: Install (npm ci)
+        working-directory: frontend
+        run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.ARTIFACTORY_NPM_TOKEN }}
+
+      # The build MUST carry the OIDC env (vite build does not read
+      # .env.development): without it lib/oidc's loud-guard throws at boot
+      # and Lighthouse measures a blank page. Same values, non-secrets.
+      - name: Build (OIDC env baked in)
+        working-directory: frontend
+        run: npm run build
+        env:
+          VITE_OIDC_AUTHORITY: http://localhost:8080/realms/gts-portal-dev
+          VITE_OIDC_CLIENT_ID: gts-portal
+
+      - name: Lighthouse CI (assert >= 90 per category)
+        working-directory: frontend
+        run: npx lhci autorun
+
+      - name: Upload Lighthouse results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lighthouse-results
+          path: |
+            frontend/lighthouse-results/
+            frontend/.lighthouseci/
+          retention-days: 7
+          if-no-files-found: ignore

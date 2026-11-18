@@ -46,6 +46,13 @@
    Design tokens
    -------------------------------------------------------------------------- */
 
+/* The token block is the ONLY place raw color values may appear — every
+   other rule must consume these custom properties (stylelint's
+   declaration-property-value-disallowed-list enforces that everywhere
+   else; see .stylelintrc.json). The exempted properties are the
+   color-bearing ones only: raw LAYOUT lengths outside this block are
+   deliberate glue (see the decision log, 2026-11-17/18). */
+/* stylelint-disable declaration-property-value-disallowed-list */
 :root {
   color-scheme: light;
 
@@ -160,6 +167,7 @@
   --ads-z-overlay: 500;
   --ads-z-toast: 1000;
 }
+/* stylelint-enable declaration-property-value-disallowed-list */
 
 /* --------------------------------------------------------------------------
    Breakpoint scale (mobile standard) — min-width, mobile-first.

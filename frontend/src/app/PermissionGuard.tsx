@@ -152,24 +152,30 @@ export function AdsAuthOverlay({
   message: string;
   actions: ReactNode;
 }) {
+  // The overlay REPLACES the page's primary content wherever it renders
+  // (the shell's whole-portal sign-in gate, a guard's denial or /me
+  // failure), so it is the page's main landmark — a `<main>` — and not a
+  // bare div. Lighthouse's landmark-one-main audit (and screen-reader
+  // users) need it; the Task 14 run measured a 96 accessibility score
+  // without it.
   return (
-    <div className="ads-auth-overlay">
+    <main className="ads-auth-overlay">
       <div className="ads-auth-overlay__content">
         <h1 className="ads-auth-overlay__title">{title}</h1>
         <p className="ads-auth-overlay__message">{message}</p>
         <div className="ads-auth-overlay__actions">{actions}</div>
       </div>
-    </div>
+    </main>
   );
 }
 
 function GuardSkeleton() {
   return (
-    <div aria-busy="true" role="status" data-testid="guard-loading">
+    <main aria-busy="true" role="status" data-testid="guard-loading">
       <span className="ads-visually-hidden">Checking access…</span>
       <div className="ads-skeleton ads-skeleton--text" />
       <div className="ads-skeleton ads-skeleton--text" />
       <div className="ads-skeleton ads-skeleton--text" />
-    </div>
+    </main>
   );
 }

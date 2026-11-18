@@ -12,7 +12,8 @@
     "e2e": "playwright test",
     "e2e:headed": "playwright test --headed",
     "e2e:stack": "pwsh -NoProfile -File ../scripts/run-e2e.ps1",
-    "stylelint": "stylelint \"src/styles/**/*.css\""
+    "stylelint": "stylelint \"src/styles/**/*.css\"",
+    "lighthouse": "pwsh -NoProfile -File ../scripts/run-lighthouse.ps1"
   },
   "dependencies": {
     "oidc-client-ts": "^3.5.0",
@@ -23,6 +24,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "4.12.1",
+    "@lhci/cli": "^0.16.1",
     "@playwright/test": "^1.65.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^7.0.1",
@@ -35,6 +37,8 @@
     "@vitest/coverage-v8": "5.1.0",
     "jsdom": "^31.0.1",
     "oxlint": "^1.90.0",
+    "stylelint": "16.23.1",
+    "stylelint-config-standard": "39.0.1",
     "typescript": "~7.0.2",
     "vite": "^8.3.6",
     "vitest": "5.1.0"
