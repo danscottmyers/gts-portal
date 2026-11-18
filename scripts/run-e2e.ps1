@@ -37,16 +37,21 @@ $logDir = Join-Path $env:TEMP 'gts-portal-e2e'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
 function Test-PortListening([int]$Port) {
-    $client = New-Object System.Net.Sockets.TcpClient
-    try {
-        $task = $client.ConnectAsync('127.0.0.1', $Port)
-        if (-not $task.Wait(1000)) { return $false }
-        return $client.Connected
-    } catch {
-        return $false
-    } finally {
-        $client.Dispose()
+    # Try BOTH stacks: Vite's default host is `localhost`, which on this
+    # workstation answers on ::1 only - 127.0.0.1 is refused while the
+    # server is perfectly reachable (observed 2026-11-18).
+    foreach ($target in @('127.0.0.1', '::1')) {
+        $client = New-Object System.Net.Sockets.TcpClient
+        try {
+            $task = $client.ConnectAsync($target, $Port)
+            if ($task.Wait(1000) -and $client.Connected) { return $true }
+        } catch {
+            # fall through to the next target
+        } finally {
+            $client.Dispose()
+        }
     }
+    return $false
 }
 
 function Wait-ForHttp([string]$Url, [int]$TimeoutSeconds, [string]$What) {
