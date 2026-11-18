@@ -33,7 +33,9 @@ builder.Services.AddSingleton<IClock>(SystemClock.Instance);
 
 // The registry seed (design.md §5): the sub_applications table is the
 // source of truth and SubAppRegistry is its initial content, applied
-// insert-if-missing at every host start.
+// insert-if-missing at every host start — with migrations auto-applied
+// ahead of it, so `docker compose up -d && dotnet run` bootstraps a fresh
+// database with no manual `dotnet ef database update`.
 builder.Services.AddHostedService<RegistrySeedHostedService>();
 
 // The weather module owns everything NWS-shaped (design.md §5/§7): options

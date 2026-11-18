@@ -1234,3 +1234,99 @@ choices and the review fixes, recorded:
   and verified it twice: the log line `Realm 'gts-portal-dev' imported` after
   recreation, and `fullScopeAllowed: false` read back through the admin API.
   Anyone changing the realm must follow the same path.
+
+## 2026-11-18 - Auto-migrate at startup and the real-Postgres confirmation pass (deferred Task 7 risks)
+
+The pass the Task 7 entry reserved for the Docker window: wire `Migrate()`
+ahead of the seed, and confirm on a real server what EF InMemory structurally
+cannot prove. Executed against Testcontainers Postgres 16-alpine
+(`RealPostgresConfirmationTests`, `[Trait("RequiresDocker","true")]`: one
+container per test class on a random host port, one FRESH database per test
+via `CREATE DATABASE` over the admin connection, the compose dev stack never
+touched). Docker was up on this workstation (Rancher Desktop); the runbook's
+`down -v` drill was NOT executed against the dev stack itself because that
+stack was declared off-limits for this pass - the mechanism is proven
+per-fresh-database by the container suite and against the live dev database
+by an observed idempotent boot (below).
+
+- **`RegistrySeedHostedService` now migrates before seeding.** The hosted
+  service applies `Database.MigrateAsync` ahead of `DbInitializer.SeedAsync`
+  in the same DI scope, so `docker compose down -v && docker compose up -d &&
+  dotnet run` is a zero-command database bootstrap: migrations auto-apply,
+  then the insert-if-missing seed re-applies. `dotnet ef database update`
+  stays the documented manual alternative; the README's startup/no-longer-
+  manual-migration wording was updated to match. Live-verified against the
+  dev stack (already migrated): the boot logs "Database migrations applied."
+  then "Sub-app registry seed applied." and serves.
+- **Migrate failure and seed failure log DISTINCTLY, same tolerance.** Each
+  stage owns its catch: "Database migration failed; the schema may be missing
+  or stale" versus the existing "Sub-app registry seeding failed; the
+  registry may be empty or stale" - an operator must be able to tell schema
+  trouble from registry trouble without reading stack traces. Both continue
+  startup (the seeder's original posture; a migration failure does NOT crash
+  the host in dev). On an unreachable database the migrate stage fails
+  FIRST, the seed stage fails after it, and the host still boots and answers
+  the 401 challenge - `SeederFailureToleranceTests` proves exactly that with
+  unchanged assertions, now exercising BOTH tolerance paths. No separate
+  migrate-failure test was added: that same test would fail loudly
+  (`CreateClient` throws) if the migrate failure ever propagated, so it pins
+  the new wiring as-is.
+- **Non-relational providers skip the migrate stage**
+  (`db.Database.IsRelational()`). The test factories swap the DbContext to
+  EF InMemory, which has no migrations - an unconditional `MigrateAsync`
+  would throw inside host start on every authenticated test host. Their
+  pinned behavior is untouched (the whole 164-test non-Docker suite passed
+  unchanged).
+- **Production posture (P6M):** app-side migrate-on-start is the
+  iteration-one choice, matching the design's single-replica local shape.
+  If the portal ever runs more than one replica against one database,
+  concurrent first-boot migrations could race through the history table;
+  the documented alternative is init-container migrations or a one-shot
+  migration job. Recorded as an option, deliberately not implemented.
+- **Confirmation results** (all five tests green against real containers):
+  - *Auto-migrate + seed*: a fresh database ends host start with exactly
+    `20261116130139_Initial` applied, the registry row present exactly
+    once, and empty `user_sub_app_roles`/`audit_log` tables.
+  - *Unique index enforced*: a second `SaveChangesAsync` on a duplicate
+    `(user_sub, sub_application_id)` throws `DbUpdateException` wrapping
+    `PostgresException` with SqlState 23505 (UNIQUE - not the FK, which
+    both rows satisfy). InMemory enforces no indexes; this is the proof it
+    could never give.
+  - *timestamptz round-trip*: an `AuditLogEntry` written Kind=Utc with
+    123ms fraction and one written Kind=Local with 456ms both read back
+    tick-exact and Kind=Utc through a fresh context. The Local row is the
+    sharper proof: Npgsql rejects Kind=Local for `timestamp with time
+    zone` outright, so the row reaching the database at all IS the
+    `NormalizeOnWrite` conversion evidence, and the Utc-kind read back is
+    `MarkUtcOnRead`. Millisecond precision is chosen because the column's
+    precision is microseconds - sub-microsecond ticks would round.
+  - *Grant/revoke/audit over real SQL*: PUT grants admin (200, wire
+    assignment `{ userSub, role }`), the listing shows it, one
+    `role.granted` row (actor = the seed-admin sub, target
+    `weather:pg-user`, detail `{"role":"admin"}`, timestamp read back
+    Kind=Utc); DELETE removes the row and writes `role.revoked` with the
+    REMOVED role in detail. Snake_case tables, the FK, index and parameter
+    binding all exercised through the production mapping under the exact
+    endpoint code the InMemory suite covers.
+  - **Concurrent-PUT race, observed (5 consecutive runs): every run
+    resolved as exactly one 200 + one 500** - the loser's INSERT hits the
+    unique index and `GlobalErrorMiddleware` answers the SAFE
+    `INTERNAL_ERROR` envelope (no exception type, no stack trace on the
+    wire; asserted). The winner order varies (both `200/500` and
+    `500/200` observed), and no run produced two 200s: under TestServer
+    the two PUTs overlap reliably, so the upsert's read-then-insert race
+    is the NORM, not an edge case. The endpoint stays UNCHANGED - this is
+    the accepted iteration-one posture, now pinned by a test that reports
+    the observed status pair at diagnostic verbosity so future runs keep
+    the record checkable.
+- **Surprises, recorded:** (1) Testcontainers 4.16 deprecates the
+  parameterless `PostgreSqlBuilder()` - CS0618 is fatal under
+  `-warnaserror`, so the image goes in the constructor
+  (`new PostgreSqlBuilder("postgres:16-alpine")`). (2) The EF
+  internal-service-provider heuristic warning applies here too - every
+  fresh database builds one Npgsql provider, and the process had already
+  run 100+ InMemory hosts - so the factory ignores
+  `ManyServiceProvidersCreatedWarning` for the reason the InMemory
+  factories already state. (3) `NpgsqlConnection`/`PostgresException` are
+  consumed transitively (via Portal.Api's provider reference), the same
+  posture the Task 3 entry recorded for the EF runtime packages.

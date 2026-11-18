@@ -102,10 +102,10 @@ The frontend reads its OIDC values from committed, non-secret env vars in
 
 ### 2. Database
 
-Migrations are **not** applied automatically at startup. Start the stack
-first (`docker compose up -d` — it brings up Postgres 16:
-`postgres:16-alpine`, db `gts_portal`, user `portal` — and Keycloak, step 3),
-then apply them:
+Migrations **are applied automatically at API startup**, ahead of registry
+seeding — starting the backend (step 4) after `docker compose up -d` is the
+whole database bootstrap. The manual tool path remains for applying them by
+hand:
 
 ```powershell
 cd backend
@@ -115,8 +115,9 @@ dotnet ef database update --project src/Portal.Core --startup-project src/Portal
 
 Both commands verified against the running container (2026-11-18): the
 restore is clean and the migrations apply. Registry seeding (the
-`sub_applications` rows) runs at API startup independent of this and
-**tolerates a missing database**: it logs an error and the host still boots.
+`sub_applications` rows) runs at API startup after the migrations and
+**tolerates a missing database**: each stage logs an error and the host
+still boots.
 
 ### 3. Keycloak
 
@@ -143,9 +144,10 @@ stack. Recreate the container to re-import:
 lives inside the container — there is no Keycloak volume — so any recreation
 starts fresh from the import file; the log line `Realm 'gts-portal-dev'
 imported` confirms it). Note that `docker compose down -v` wipes the portal
-DB **and** the Keycloak data: after it, re-run `dotnet ef database update`
-(from `backend/`) — registry seeding and the `SeedAdmins` config re-apply at
-the next API start. (A plain `docker compose down` keeps the DB volume but
+DB **and** the Keycloak data: after it, just start the backend again —
+migrations and registry seeding (plus the `SeedAdmins` config) re-apply at
+the next API start; `dotnet ef database update` (from `backend/`) works too.
+(A plain `docker compose down` keeps the DB volume but
 also resets Keycloak, for the same no-volume reason.)
 
 ### 4. Run the backend
@@ -157,9 +159,10 @@ dotnet run --project backend/src/Portal.Api
 → http://localhost:5000 (the `http` launch profile, Development environment).
 Without Postgres/Keycloak you will see a registry-seed error in the log and
 the app still listens — every protected route answers the 401 envelope above.
-If a database is reachable but unmigrated, requests that need roles answer
-500 envelopes (database errors surface through the global error middleware —
-see the decision log) — run the migration step first.
+If migrations could not be applied (unreachable database), requests that need
+roles answer 500 envelopes (database errors surface through the global error
+middleware — see the decision log): start the stack and restart the backend,
+and the migrate-then-seed re-applies.
 
 ### 5. Run the frontend
 

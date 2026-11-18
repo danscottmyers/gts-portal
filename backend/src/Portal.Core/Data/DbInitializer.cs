@@ -14,9 +14,11 @@ namespace Portal.Core.Data;
 /// <item>Never overwrites an existing row — the database is the source of
 /// truth once populated; an operator may have disabled or renamed a sub-app
 /// and seeding must not undo that.</item>
-/// <item>Tolerates an empty database and an unmigrated one (migrations are
-/// not applied yet in local development): rows are simply inserted when the
-/// table exists, and callers own the failure policy when it does not.</item>
+/// <item>Tolerates an empty database: rows are simply inserted when the
+/// table exists, and callers own the failure policy when it does not. The
+/// API host applies migrations AHEAD of this call
+/// (<c>RegistrySeedHostedService</c>), so on every real path the table
+/// already exists when seeding runs.</item>
 /// </list>
 /// Invoked at host startup by the API host's registry-seed hosted service.
 /// </summary>
