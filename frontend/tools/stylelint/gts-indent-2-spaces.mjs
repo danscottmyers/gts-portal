@@ -12,6 +12,15 @@
  * text (the file header's 3-space comment style) and multiline value
  * continuations are not false positives. Reported at the node's own start
  * offset — the first non-whitespace character of the line it begins.
+ *
+ * Two known gaps, accepted and recorded in the decision log (2026-11-18):
+ *   1. CLOSING braces are not judged — postcss hangs `}` on the enclosing
+ *      block node, whose source start is the OPENING line, so a
+ *      mis-indented `   }` is invisible to this rule.
+ *   2. The primary option is truth-tested only — any truthy value acts as
+ *      `true` and is not validated against the boolean schema (an
+ *      array/object form is silently honored as "on"), any falsy value
+ *      disables the rule, and secondary options are never read.
  */
 
 import stylelint from 'stylelint';

@@ -170,12 +170,17 @@ export function AdsAuthOverlay({
 }
 
 function GuardSkeleton() {
+  // role="status" on the <main> itself would override the landmark role
+  // (a role attribute replaces implicit semantics), leaving this state
+  // main-less — the status region is a child of the landmark instead.
   return (
-    <main aria-busy="true" role="status" data-testid="guard-loading">
-      <span className="ads-visually-hidden">Checking access…</span>
-      <div className="ads-skeleton ads-skeleton--text" />
-      <div className="ads-skeleton ads-skeleton--text" />
-      <div className="ads-skeleton ads-skeleton--text" />
+    <main data-testid="guard-loading">
+      <div role="status" aria-busy="true">
+        <span className="ads-visually-hidden">Checking access…</span>
+        <div className="ads-skeleton ads-skeleton--text" />
+        <div className="ads-skeleton ads-skeleton--text" />
+        <div className="ads-skeleton ads-skeleton--text" />
+      </div>
     </main>
   );
 }

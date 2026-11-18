@@ -35,7 +35,10 @@ export default defineConfig({
      on each other (login → act → assert). Parallelism comes from projects
      and files. */
   fullyParallel: false,
-  workers: process.env.CI ? 2 : 2,
+  workers: 2,
+  /* A stray `--only-project` on CI would silently run a subset and report
+     green; failing fast on `--only` keeps the matrix honest there. */
+  forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : [['list']],
   timeout: 60_000,

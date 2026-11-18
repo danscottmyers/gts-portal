@@ -77,12 +77,18 @@ export function PortalShell() {
   }
 
   if (permissions.loading) {
+    // The live region is a CHILD of the landmark, not its role: role="status"
+    // would override <main>'s implicit semantics and leave the reachable
+    // state with no main landmark at all (the decision-log claim is that
+    // EVERY reachable state renders exactly one).
     return (
-      <main className="ads-container" role="status" aria-busy="true" data-testid="shell-loading">
-        <span className="ads-visually-hidden">Loading the portal…</span>
-        <div className="ads-skeleton ads-skeleton--text" />
-        <div className="ads-skeleton ads-skeleton--text" />
-        <div className="ads-skeleton ads-skeleton--text" />
+      <main className="ads-container" data-testid="shell-loading">
+        <div role="status" aria-busy="true">
+          <span className="ads-visually-hidden">Loading the portal…</span>
+          <div className="ads-skeleton ads-skeleton--text" />
+          <div className="ads-skeleton ads-skeleton--text" />
+          <div className="ads-skeleton ads-skeleton--text" />
+        </div>
       </main>
     );
   }

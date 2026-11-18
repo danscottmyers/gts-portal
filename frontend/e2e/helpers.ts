@@ -57,7 +57,7 @@ export async function signIn(page: Page, user = DEV_ADMIN): Promise<void> {
  * impact) are attached to the test report as JSON, so non-critical debt
  * is visible without failing.
  *
- * Scans only the WCAG 2.x A/AA rules (the runbook's scan level); the
+ * Scans only the WCAG 2.x A/AA rules (the README's scan level); the
  * best-practice tag set is deliberately left out for iteration one
  * (recorded in the decision log) so the gate means exactly what design
  * §10 means by "accessibility": WCAG A/AA criticals.

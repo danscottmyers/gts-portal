@@ -23,6 +23,14 @@
 #
 # Workstation PATH gotchas (Rancher Desktop / dotnet not inherited) are
 # handled below the same way the README documents them.
+#
+# Interrupt semantics: Ctrl+C is safe - the finally blocks run and stop
+# ONLY what this script started. A HARD terminal kill (window closed,
+# machine sleep) leaves its servers orphaned, and the NEXT run's port
+# probes (Test-PortListening) will then adopt whatever answers on :5000 /
+# :5173 as "already listening - reusing it" - including a stale build.
+# If a run misbehaves right after a hard kill, free the ports first
+# (node.exe / dotnet.exe via Task Manager) so the probes start fresh.
 
 param(
     [Parameter(ValueFromRemainingArguments = $true)]

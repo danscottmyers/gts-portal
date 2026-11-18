@@ -51,7 +51,11 @@
    declaration-property-value-disallowed-list enforces that everywhere
    else; see .stylelintrc.json). The exempted properties are the
    color-bearing ones only: raw LAYOUT lengths outside this block are
-   deliberate glue (see the decision log, 2026-11-17/18). */
+   deliberate glue (see the decision log, 2026-11-17/18). The gate also
+   judges CUSTOM-PROPERTY declarations made OUTSIDE this block
+   (`--ads-x: #fff` in any other rule) — this disable/enable pair is the
+   only exempt region for those too; .stylelintrc.json is strict JSON
+   and cannot carry this note itself. */
 /* stylelint-disable declaration-property-value-disallowed-list */
 :root {
   color-scheme: light;

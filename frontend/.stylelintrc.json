@@ -10,7 +10,14 @@
     "selector-id-pattern": "^ads-[a-z0-9]+(?:-[a-z0-9]+)*$",
 
     "declaration-property-value-disallowed-list": {
-      "/^(color|background|background-color|border(-[a-z]+)*-color|outline-color|accent-color|text-decoration-color|fill|stroke|box-shadow)$/": [
+      "/^(color|background|background-color|background-image|border|border(-[a-z]+)*-color|outline|outline-color|accent-color|caret-color|column-rule-color|text-decoration-color|text-shadow|fill|stroke|box-shadow)$/": [
+        "/#[0-9a-fA-F]{3,8}\\b/",
+        "/\\brgba?\\(/",
+        "/\\bhsla?\\(/",
+        "/\\bcolor-mix\\(/",
+        "/\\bhwb\\(/"
+      ],
+      "/^--/": [
         "/#[0-9a-fA-F]{3,8}\\b/",
         "/\\brgba?\\(/",
         "/\\bhsla?\\(/",

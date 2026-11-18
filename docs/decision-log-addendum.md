@@ -1481,18 +1481,28 @@ discovered:
   committed dev values (`VITE_OIDC_AUTHORITY`, `VITE_OIDC_CLIENT_ID`) on
   the build step. The P6M build-time env contract (design §11) already
   requires exactly this; only the local-static-build case was a trap.
-- **stylelint rule set** (16.26.1 + config-standard 39, both exact-pinned
+- **stylelint rule set** (16.23.1 + config-standard 39, both exact-pinned
   after the first attempt at stylelint 17 hit its formatting-rule
   removal): `selector-class-pattern` enforces the ads BEM shape
-  (`^ads-[a-z0-9]+(-[a-z0-9]+)*(__elem)?(--mod)?$`), `keyframes-name-pattern`
+  (`^ads-[a-z0-9]+(?:-[a-z0-9]+)*(?:__[a-z0-9]+(?:-[a-z0-9]+)*)?(?:--[a-z0-9]+(?:-[a-z0-9]+)*)?$`
+  - quoted verbatim from .stylelintrc.json), `keyframes-name-pattern`
   the same prefix, `declaration-property-value-disallowed-list` bans raw
   hex/rgb(a)/hsl(a)/color-mix/hwb on the color-bearing properties
-  (color, background, background-color, border-color and longhands,
-  outline-color, accent-color, text-decoration-color, fill, stroke,
-  box-shadow) with the `:root` token block exempted by ONE
+  (color, background, background-color, background-image, border and
+  border-color + longhands, outline and outline-color, accent-color,
+  caret-color, column-rule-color, text-decoration-color, text-shadow,
+  fill, stroke, box-shadow - the value regexes catch the color inside
+  the shorthand values) AND on custom-property declarations made outside
+  the token block: a `/^--/` property key catches `--ads-x: #fff` in any
+  other rule, the one raw-color channel the property list alone left
+  invisible (review finding; proven in both directions with sabotage
+  files). The `:root` token block stays exempted by ONE
   stylelint-disable/enable pair - the block is the single exempt region
-  by design. `declaration-no-important` is clean (the corpus has none),
-  and **two-space indentation is enforced by a repo-local plugin**
+  by design, now for both keys; .stylelintrc.json is strict JSON and
+  cannot carry this note, so the stance is recorded here and in the
+  comment above the ads.css disable pair. `declaration-no-important` is
+  clean (the corpus has none), and **two-space indentation is enforced
+  by a repo-local plugin**
   (`frontend/tools/stylelint/gts-indent-2-spaces.mjs`, AST-based so
   comment continuation text and multiline value continuations are not
   false positives) because core stylelint dropped its formatting rules in
@@ -1535,6 +1545,24 @@ discovered:
   criticals gate on the PR jobs is stylelint + the unit-suite assertions;
   the browser-level axe gate ships dispatch-gated. Recorded as accepted
   for iteration one.
+- **Live-upstream E2E posture, recorded BEFORE any gating promotion:** the
+  weather specs deliberately hit the LIVE upstreams end to end -
+  api.weather.gov (points → forecast) and the Census Geocoder (the
+  search fallback) - because the suite's design intent is the REAL
+  seams; the browser-level geolocation mock is the one faked seam. The
+  accepted consequence: when either upstream misbehaves (rate limit,
+  outage, schema drift), the e2e job can flake through no fault of the
+  portal; today that exposure is contained by the job being
+  dispatch-only. **Recorded gate, not open work: before promoting the
+  e2e job to `pull_request` gating, do exactly ONE of** - (a) accept and
+  record an explicit flake budget (the tolerated retry/flake rate and
+  why), or (b) add an API-level stub switch selected by configuration
+  and point CI at it - the backend already carries both halves of the
+  pattern to copy: the recorded-fixture stub handlers
+  (`backend/tests/Portal.Api.Tests/Integration/WeatherTestHandlers.cs`)
+  and `WeatherOptions`' config-overridable `BaseUrl`/`GeocoderBaseUrl`
+  ("point at a stub without code changes"). Local runs stay live either
+  way; the choice only changes what CI executes.
 - **stylelint joined the frontend job** as a blocking step (cheap,
   deterministic, no browsers). **The lighthouse job is dispatch-only with
   `continue-on-error: true`** - advisory for iteration one: local runs
