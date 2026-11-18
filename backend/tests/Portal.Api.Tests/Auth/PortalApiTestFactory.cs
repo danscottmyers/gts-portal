@@ -1,8 +1,10 @@
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,15 +16,110 @@ using Portal.Core.Domain;
 namespace Portal.Api.Tests.Auth;
 
 /// <summary>
-/// Base for the two test-server variants over the REAL Program composition.
+/// Base for the test-server variants over the REAL Program composition.
 /// The Development composition is what dotnet run uses locally (dev
 /// appsettings, relaxed metadata requirement) — it is pinned so the tests
 /// exercise exactly that, not the ambient machine's environment.
+///
+/// The swaps the authenticated variants share live here as opt-in helpers
+/// (decision log, 2026-11-18): <see cref="SwapPortalDbContext"/>,
+/// <see cref="UseTestAuthScheme"/>, <see cref="RouteAuthOutcomesToJwtBearer"/>
+/// and <see cref="UseSeedAdmins"/>. The block was previously copied whole
+/// into three factories (weather, sub-apps, real-Postgres) and partially
+/// into <see cref="AuthenticatedPortalApiFactory"/>; the helpers are the
+/// single copy. <see cref="AnonymousPortalApiFactory"/> deliberately does
+/// not opt in — its no-DB, no-hosted-services posture is the property its
+/// suite proves.
 /// </summary>
 public abstract class PortalApiTestFactory : WebApplicationFactory<Program>
 {
+    /// <summary>The sub value the shared test realm lists in
+    /// <c>Portal:SeedAdmins</c> — the identity every suite that asserts an
+    /// admin-only path signs in as. Non-secret, mirroring the dev default's
+    /// posture. Lives here (not on a concrete factory) because three
+    /// factories configure the same pair.</summary>
+    public const string SeedAdminSub = "00000000-0000-0000-0000-000000000123";
+
+    /// <summary>The username paired with <see cref="SeedAdminSub"/> in
+    /// <c>Portal:SeedAdmins</c>: one admin listed by sub, one by username,
+    /// so both matcher branches are exercised.</summary>
+    public const string SeedAdminUsername = "seed-username";
+
     protected override void ConfigureWebHost(IWebHostBuilder builder) =>
         builder.UseEnvironment("Development");
+
+    /// <summary>
+    /// Replaces Program's Postgres-backed <see cref="PortalDbContext"/>
+    /// registration with one built by <paramref name="configure"/> — the
+    /// InMemory provider locally, the real Npgsql provider in the
+    /// Docker-gated confirmation suite. Every provider built here ignores
+    /// EF's <c>ManyServiceProvidersCreatedWarning</c>: one host per
+    /// scenario means many hosts per test run, past ~20 of which EF's
+    /// process-wide heuristic warning throws — production builds exactly
+    /// one provider, so the premise does not apply to these hosts.
+    /// </summary>
+    protected static void SwapPortalDbContext(
+        IWebHostBuilder builder,
+        Action<DbContextOptionsBuilder> configure)
+    {
+        builder.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<DbContextOptions<PortalDbContext>>();
+            services.AddDbContext<PortalDbContext>(options =>
+            {
+                configure(options);
+                options.ConfigureWarnings(warnings => warnings.Ignore(
+                    CoreEventId.ManyServiceProvidersCreatedWarning));
+            });
+        });
+    }
+
+    /// <summary>
+    /// Registers the header-driven <see cref="TestAuthHandler"/> scheme, so
+    /// RequireAuthorization accepts requests carrying the test headers and
+    /// challenges those without them. Pairs with
+    /// <see cref="RouteAuthOutcomesToJwtBearer"/> when a suite must observe
+    /// the production envelope writers for 401/403.
+    /// </summary>
+    protected static void UseTestAuthScheme(IWebHostBuilder builder)
+    {
+        builder.ConfigureTestServices(services =>
+            services.AddAuthentication(TestAuthHandler.SchemeName)
+                .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(
+                    TestAuthHandler.SchemeName, _ => { }));
+    }
+
+    /// <summary>
+    /// Sends CHALLENGE and FORBID to the REAL JwtBearer scheme even though
+    /// authentication runs under the test scheme — otherwise an
+    /// unauthenticated call and a policy failure would be answered by the
+    /// bare framework 401/403 the test scheme's default handler emits
+    /// instead of the production envelope writers (which have no events).
+    /// </summary>
+    protected static void RouteAuthOutcomesToJwtBearer(IWebHostBuilder builder)
+    {
+        builder.ConfigureTestServices(services =>
+            services.PostConfigure<AuthenticationOptions>(options =>
+            {
+                options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
+                options.DefaultForbidScheme = JwtBearerDefaults.AuthenticationScheme;
+            }));
+    }
+
+    /// <summary>
+    /// Adds the shared test realm's <c>Portal:SeedAdmins</c> configuration —
+    /// one admin listed by username and one by sub (both non-secrets,
+    /// mirroring the dev default's posture). The synthetic seed-admin grant
+    /// is config-driven, so every authenticated variant needs this.
+    /// </summary>
+    protected static void UseSeedAdmins(IWebHostBuilder builder)
+    {
+        builder.ConfigureAppConfiguration((_, configuration) =>
+            configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Portal:SeedAdmins"] = $"{SeedAdminUsername};{SeedAdminSub}",
+            }));
+    }
 }
 
 /// <summary>
@@ -54,11 +151,15 @@ public sealed class AnonymousPortalApiFactory : PortalApiTestFactory
 /// Real pipeline with two swaps so protected endpoints execute end to end
 /// without Docker:
 /// <list type="bullet">
-/// <item>The DbContext is swapped to the InMemory provider (RemoveAll of
-/// Program's options registration, then re-add with InMemory).</item>
-/// <item>The header-driven test scheme becomes the DEFAULT authentication
-/// scheme, so RequireAuthorization accepts requests carrying the test
-/// headers and challenges ones without them.</item>
+/// <item>The DbContext is swapped to the InMemory provider (via
+/// <see cref="PortalApiTestFactory.SwapPortalDbContext"/>).</item>
+/// <item>The header-driven test scheme becomes a registered scheme
+/// (<see cref="PortalApiTestFactory.UseTestAuthScheme"/>), so
+/// RequireAuthorization accepts requests carrying the test headers.
+/// Unlike the integration factories below, challenge/forbid are NOT
+/// redirected to JwtBearer — this variant's suites pin data shapes, not
+/// the 401/403 envelopes (those are proven by
+/// <c>AuthenticationEnvelopeTests</c> over the anonymous factory).</item>
 /// </list>
 /// The registry data is seeded once per fixture (xUnit calls IAsyncLifetime
 /// on class fixtures). The seed passes an EXPLICIT
@@ -80,25 +181,15 @@ public sealed class AuthenticatedPortalApiFactory : PortalApiTestFactory, IAsync
     {
         base.ConfigureWebHost(builder);
 
-        builder.ConfigureTestServices(services =>
-        {
-            services.RemoveAll<DbContextOptions<PortalDbContext>>();
-            services.AddDbContext<PortalDbContext>(options =>
-                options.UseInMemoryDatabase(TestDatabaseName, _databaseRoot));
+        SwapPortalDbContext(builder, options =>
+            options.UseInMemoryDatabase(TestDatabaseName, _databaseRoot));
 
-            services.AddAuthentication(TestAuthHandler.SchemeName)
-                .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(
-                    TestAuthHandler.SchemeName, _ => { });
-        });
+        UseTestAuthScheme(builder);
 
         // The synthetic seed-admin grant is config-driven; give the test
         // realm one admin listed by sub and one listed by username (both
         // non-secrets, mirroring the dev default's posture).
-        builder.ConfigureAppConfiguration((_, configuration) =>
-            configuration.AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Portal:SeedAdmins"] = "seed-username;00000000-0000-0000-0000-000000000123",
-            }));
+        UseSeedAdmins(builder);
     }
 
     public async Task InitializeAsync()

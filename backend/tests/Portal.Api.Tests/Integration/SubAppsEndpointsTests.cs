@@ -180,7 +180,7 @@ public class SubAppsEndpointTests
     // -- constants ---------------------------------------------------------
 
     /// <summary>The test realm's seed admin, listed by sub in the factory config.</summary>
-    public const string AdminSub = "00000000-0000-0000-0000-000000000123";
+    public const string AdminSub = PortalApiTestFactory.SeedAdminSub;
 
     // -- helpers -----------------------------------------------------------
 

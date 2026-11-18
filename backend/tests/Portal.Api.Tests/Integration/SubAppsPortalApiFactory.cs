@@ -1,13 +1,8 @@
-using System.Globalization;
-using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Portal.Api.Tests.Auth;
@@ -21,12 +16,14 @@ namespace Portal.Api.Tests.Integration;
 /// Real Program composition with the swaps the sub-app registry endpoints
 /// need (no Docker), mirroring <see cref="WeatherPortalApiFactory"/>:
 /// <list type="bullet">
-/// <item>The DbContext on the InMemory provider with an explicit shared root,
-/// seeded with the fixture registry (weather/reports/legacy/broken) and a set
-/// of role grants covering every branch the suites assert on.</item>
-/// <item>The header-driven test scheme as the default authentication, with
-/// CHALLENGE and FORBID redirected to the real JwtBearer scheme so 401 and
-/// 403 come from the production envelope writers.</item>
+/// <item>The DbContext on the InMemory provider with an explicit shared root
+/// (<see cref="PortalApiTestFactory.SwapPortalDbContext"/>), seeded with the
+/// fixture registry (weather/reports/legacy/broken) and a set of role grants
+/// covering every branch the suites assert on.</item>
+/// <item>The header-driven test scheme with CHALLENGE and FORBID redirected
+/// to the real JwtBearer scheme (<see cref="PortalApiTestFactory.UseTestAuthScheme"/>
+/// + <see cref="PortalApiTestFactory.RouteAuthOutcomesToJwtBearer"/>) so 401
+/// and 403 come from the production envelope writers.</item>
 /// <item><see cref="TestClock"/> replaces the system clock, so audit rows
 /// carry a pinned <c>OccurredAt</c> the suites can assert exactly.</item>
 /// </list>
@@ -46,39 +43,19 @@ public sealed class SubAppsPortalApiFactory : PortalApiTestFactory
     {
         base.ConfigureWebHost(builder);
 
+        SwapPortalDbContext(builder, options =>
+            options.UseInMemoryDatabase(TestDatabaseName, _databaseRoot));
+
+        UseTestAuthScheme(builder);
+        RouteAuthOutcomesToJwtBearer(builder);
+
         builder.ConfigureTestServices(services =>
         {
-            services.RemoveAll<DbContextOptions<PortalDbContext>>();
-            services.AddDbContext<PortalDbContext>(options =>
-                options.UseInMemoryDatabase(TestDatabaseName, _databaseRoot)
-                    .ConfigureWarnings(warnings => warnings.Ignore(
-                        CoreEventId.ManyServiceProvidersCreatedWarning)));
-
-            services.AddAuthentication(TestAuthHandler.SchemeName)
-                .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(
-                    TestAuthHandler.SchemeName, _ => { });
-
-            // Policy outcomes reach the REAL JwtBearer envelope writers
-            // (OnChallenge / OnForbidden) even though authentication runs
-            // under the test scheme — the same redirect the weather factory
-            // established for the 401/403 envelope assertions.
-            services.PostConfigure<AuthenticationOptions>(options =>
-            {
-                options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-                options.DefaultForbidScheme = JwtBearerDefaults.AuthenticationScheme;
-            });
-
             services.RemoveAll<IClock>();
             services.AddSingleton<IClock>(Clock);
         });
 
-        // The same test realm shape as the weather factory: one admin listed
-        // by sub and one by username (both non-secrets).
-        builder.ConfigureAppConfiguration((_, configuration) =>
-            configuration.AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Portal:SeedAdmins"] = $"seed-username;{WeatherPortalApiFactory.SeedAdminSub}",
-            }));
+        UseSeedAdmins(builder);
     }
 
     /// <summary>Seeds the fixture registry and grants once per factory

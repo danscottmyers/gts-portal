@@ -1,11 +1,8 @@
 using System.Globalization;
-using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -43,13 +40,16 @@ public sealed class TestClock : IClock
 /// Real Program composition with the swaps the weather endpoints need
 /// (no Docker):
 /// <list type="bullet">
-/// <item>DbContext on the InMemory provider with an explicit shared root,
-/// seeded with the weather sub-app row (enabled or disabled — the disabled
-/// variant drives the 403 suite).</item>
-/// <item>The header-driven test scheme as the default authentication;
-/// CHALLENGE and FORBID are redirected to the real JwtBearer scheme so an
+/// <item>DbContext on the InMemory provider with an explicit shared root
+/// (<see cref="PortalApiTestFactory.SwapPortalDbContext"/>), seeded with the
+/// weather sub-app row (enabled or disabled — the disabled variant drives
+/// the 403 suite).</item>
+/// <item>The header-driven test scheme as a registered authentication scheme
+/// with CHALLENGE and FORBID redirected to the real JwtBearer scheme
+/// (<see cref="PortalApiTestFactory.UseTestAuthScheme"/> +
+/// <see cref="PortalApiTestFactory.RouteAuthOutcomesToJwtBearer"/>) so an
 /// unauthenticated call and a policy failure are answered by the production
-/// envelope writers (the test scheme has no events).</item>
+/// envelope writers.</item>
 /// <item><see cref="TestClock"/> replaces the module's system clock.</item>
 /// <item>The NWS and Census Geocoder HttpClients get stub primary handlers —
 /// requests never leave the process.</item>
@@ -58,8 +58,6 @@ public sealed class TestClock : IClock
 public sealed class WeatherPortalApiFactory : PortalApiTestFactory
 {
     public const string TestDatabaseName = "portal-tests-weather";
-
-    public const string SeedAdminSub = "00000000-0000-0000-0000-000000000123";
 
     private readonly InMemoryDatabaseRoot _databaseRoot = new();
     private readonly bool _weatherEnabled;
@@ -87,35 +85,14 @@ public sealed class WeatherPortalApiFactory : PortalApiTestFactory
     {
         base.ConfigureWebHost(builder);
 
+        SwapPortalDbContext(builder, options =>
+            options.UseInMemoryDatabase(TestDatabaseName, _databaseRoot));
+
+        UseTestAuthScheme(builder);
+        RouteAuthOutcomesToJwtBearer(builder);
+
         builder.ConfigureTestServices(services =>
         {
-            services.RemoveAll<DbContextOptions<PortalDbContext>>();
-            services.AddDbContext<PortalDbContext>(options =>
-                options.UseInMemoryDatabase(TestDatabaseName, _databaseRoot)
-                    // Every per-test host builds its own EF internal service
-                    // provider — that is the point of factory-per-test
-                    // isolation. Past ~20 hosts in one test run, EF's
-                    // process-wide heuristic warning throws; production
-                    // builds exactly one provider, so the premise does not
-                    // apply here and the warning is ignored for these hosts.
-                    .ConfigureWarnings(warnings => warnings.Ignore(
-                        CoreEventId.ManyServiceProvidersCreatedWarning)));
-
-            services.AddAuthentication(TestAuthHandler.SchemeName)
-                .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(
-                    TestAuthHandler.SchemeName, _ => { });
-
-            // Policy outcomes reach the REAL JwtBearer envelope writers
-            // (OnChallenge / OnForbidden) even though authentication runs
-            // under the test scheme — otherwise the E2E could only see the
-            // bare framework 401/403 the test scheme's default handler
-            // emits.
-            services.PostConfigure<AuthenticationOptions>(options =>
-            {
-                options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-                options.DefaultForbidScheme = JwtBearerDefaults.AuthenticationScheme;
-            });
-
             services.RemoveAll<IClock>();
             services.AddSingleton<IClock>(Clock);
 
@@ -125,10 +102,11 @@ public sealed class WeatherPortalApiFactory : PortalApiTestFactory
                 .ConfigurePrimaryHttpMessageHandler(() => Geocoder);
         });
 
+        UseSeedAdmins(builder);
+
         builder.ConfigureAppConfiguration((_, configuration) =>
             configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Portal:SeedAdmins"] = $"seed-username;{SeedAdminSub}",
                 ["Weather:ReportCacheSeconds"] =
                     _reportCacheSeconds.ToString(CultureInfo.InvariantCulture),
             }));

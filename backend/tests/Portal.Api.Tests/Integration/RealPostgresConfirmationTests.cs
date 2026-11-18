@@ -265,7 +265,7 @@ public class RealPostgresConfirmationTests : IClassFixture<RealPostgresFixture>
         await using var factory = new RealPostgresPortalApiFactory(connectionString);
         var client = factory.CreateClient();
         client.DefaultRequestHeaders.Add(
-            TestAuthHandler.UserSubHeader, WeatherPortalApiFactory.SeedAdminSub);
+            TestAuthHandler.UserSubHeader, PortalApiTestFactory.SeedAdminSub);
 
         // Act 1 — PUT grants admin to pg-user.
         var putResponse = await PutGrantAsync(client, "pg-user", "admin");
@@ -297,7 +297,7 @@ public class RealPostgresConfirmationTests : IClassFixture<RealPostgresFixture>
             var db = scope.ServiceProvider.GetRequiredService<PortalDbContext>();
             var grantAudit = await db.AuditLogEntries.AsNoTracking().SingleAsync();
             grantAudit.Action.Should().Be("role.granted");
-            grantAudit.ActorSub.Should().Be(WeatherPortalApiFactory.SeedAdminSub);
+            grantAudit.ActorSub.Should().Be(PortalApiTestFactory.SeedAdminSub);
             grantAudit.Target.Should().Be("weather:pg-user");
             grantAudit.Detail.Should().Be("""{"role":"admin"}""");
             grantAudit.OccurredAt.Kind.Should().Be(DateTimeKind.Utc);
@@ -337,7 +337,7 @@ public class RealPostgresConfirmationTests : IClassFixture<RealPostgresFixture>
         await using var factory = new RealPostgresPortalApiFactory(connectionString);
         var client = factory.CreateClient();
         client.DefaultRequestHeaders.Add(
-            TestAuthHandler.UserSubHeader, WeatherPortalApiFactory.SeedAdminSub);
+            TestAuthHandler.UserSubHeader, PortalApiTestFactory.SeedAdminSub);
 
         var first = PutGrantAsync(client, "race-user", "viewer");
         var second = PutGrantAsync(client, "race-user", "contributor");
@@ -431,33 +431,12 @@ public class RealPostgresConfirmationTests : IClassFixture<RealPostgresFixture>
         {
             base.ConfigureWebHost(builder);
 
-            builder.ConfigureTestServices(services =>
-            {
-                services.RemoveAll<DbContextOptions<PortalDbContext>>();
-                services.AddDbContext<PortalDbContext>(options =>
-                    options.UseNpgsql(_connectionString)
-                        .ConfigureWarnings(warnings => warnings.Ignore(
-                            CoreEventId.ManyServiceProvidersCreatedWarning)));
+            SwapPortalDbContext(builder, options => options.UseNpgsql(_connectionString));
 
-                services.AddAuthentication(TestAuthHandler.SchemeName)
-                    .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(
-                        TestAuthHandler.SchemeName, _ => { });
+            UseTestAuthScheme(builder);
+            RouteAuthOutcomesToJwtBearer(builder);
 
-                // Policy outcomes reach the REAL JwtBearer envelope writers,
-                // the same redirect the InMemory factories established.
-                services.PostConfigure<AuthenticationOptions>(options =>
-                {
-                    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
-                    options.DefaultForbidScheme = JwtBearerDefaults.AuthenticationScheme;
-                });
-            });
-
-            builder.ConfigureAppConfiguration((_, configuration) =>
-                configuration.AddInMemoryCollection(new Dictionary<string, string?>
-                {
-                    ["Portal:SeedAdmins"] =
-                        $"seed-username;{WeatherPortalApiFactory.SeedAdminSub}",
-                }));
+            UseSeedAdmins(builder);
         }
     }
 }

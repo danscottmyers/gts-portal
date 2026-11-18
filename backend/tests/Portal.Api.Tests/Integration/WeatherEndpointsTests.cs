@@ -596,7 +596,7 @@ public class WeatherAuthorizationEndpointTests
         // Arrange — the seed-admin sub bypasses the disabled check (Task 6
         // decision log): the policy lets them through and the endpoint runs.
         using var factory = await NewFactoryAsync();
-        var client = AuthenticatedClient(factory, sub: WeatherPortalApiFactory.SeedAdminSub);
+        var client = AuthenticatedClient(factory, sub: PortalApiTestFactory.SeedAdminSub);
 
         // Act
         var today = await client.GetAsync("/api/v1/weather/today?lat=36.3525&lon=-94.2188");
