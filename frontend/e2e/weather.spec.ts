@@ -58,6 +58,8 @@ test.describe('weather search fallback (geolocation denied)', () => {
               code: 1,
               message: 'permission denied (e2e mock)',
               PERMISSION_DENIED: 1,
+              POSITION_UNAVAILABLE: 2,
+              TIMEOUT: 3,
             }),
           watchPosition: () => {
             throw new Error('not used by the app under test');
