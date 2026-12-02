@@ -82,6 +82,17 @@ permissions:
   contents: write   # the version-bump commit, the v-tag and the GitHub release
   id-token: write   # p6m-actions/token-exchange below
 
+# Two near-simultaneous master pushes must not both read the same VERSION and
+# race the tag push: workflow-level concurrency QUEUES runs of the same group
+# instead of racing them. cancel-in-progress stays FALSE deliberately -
+# canceling the ACTIVE run could strand a version cut that already pushed its
+# bump commit and tag. The group is per-ref, so a dispatch from a side branch
+# never queues behind (or in front of) a master release. Tradeoff: a second
+# master push waits for the first one's release tail to finish.
+concurrency:
+  group: build-${{ github.ref }}-release
+  cancel-in-progress: false
+
 env:
   # Must equal the folder name in the org .platform repo
   # (kubernetes/gts-portal) AND the short image name in

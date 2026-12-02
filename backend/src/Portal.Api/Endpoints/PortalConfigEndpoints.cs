@@ -15,8 +15,10 @@ namespace Portal.Api.Endpoints;
 ///
 /// Unauthenticated by design: the SPA fetches this BEFORE any sign-in exists
 /// (it is what teaches the SPA where to sign in). Answered in the standard
-/// envelope, with <c>Cache-Control: public, max-age=300</c> — the values are
-/// stable per environment, so the boot fetch should not be reissued on every
+/// envelope, with <c>Cache-Control: public, max-age=300</c> on the success
+/// response only — the misconfiguration 500 carries no cache directive (a
+/// cached failure would hide the recovery) — because the values are stable
+/// per environment, so the boot fetch should not be reissued on every
 /// reload while still picking up a changed realm within minutes.
 /// </summary>
 public static class PortalConfigEndpoints
@@ -31,20 +33,27 @@ public static class PortalConfigEndpoints
     public static IEndpointConventionBuilder MapPortalConfigEndpoints(this IEndpointRouteBuilder endpoints) =>
         endpoints.MapGet("/api/v1/config", (HttpContext httpContext, IConfiguration configuration) =>
         {
-            // Safe to set before the envelope writes: the response has not
-            // started and the endpoint produces exactly one body.
-            httpContext.Response.Headers.CacheControl = $"public, max-age={CacheSeconds}";
-
             var authority = configuration["Authentication:Keycloak:Authority"];
             var clientId = configuration["Authentication:Keycloak:ClientId"];
 
             if (string.IsNullOrWhiteSpace(authority) || string.IsNullOrWhiteSpace(clientId))
             {
+                // Deliberately NO Cache-Control on this path: an error
+                // response that advertised itself cacheable would pin the
+                // failure at every proxy for the whole max-age window
+                // (pinned by PortalConfigEndpointsTests). The header is set
+                // below, on the success path only.
                 return Results.Extensions.FailEnvelope(
                     StatusCodes.Status500InternalServerError,
                     MisconfiguredCode,
                     "The portal is not configured correctly. Contact your administrator.");
             }
+
+            // Safe to set before the envelope writes: the response has not
+            // started and the endpoint produces exactly one body. The
+            // misconfiguration branch returned above, so the directive
+            // reaches only the 200.
+            httpContext.Response.Headers.CacheControl = $"public, max-age={CacheSeconds}";
 
             return Results.Extensions.OkEnvelope(new PortalConfigResponse(authority, clientId));
         });

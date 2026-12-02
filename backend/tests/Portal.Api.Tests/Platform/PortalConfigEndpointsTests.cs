@@ -92,6 +92,13 @@ public class PortalConfigEndpointsTests
         var error = document.RootElement.GetProperty("error");
         error.GetProperty("code").GetString().Should().Be("CONFIGURATION_MISSING");
         error.GetProperty("message").GetString().Should().Be("The portal is not configured correctly. Contact your administrator.");
+
+        // The cacheable directive is assigned on the SUCCESS path only: a
+        // 500 that advertised itself cacheable would pin the failure at
+        // every proxy for the whole max-age window (regression pin — the
+        // review found no test guarding this).
+        response.Headers.Contains("Cache-Control")
+            .Should().BeFalse("an error response must not carry a cacheability directive");
     }
 }
 

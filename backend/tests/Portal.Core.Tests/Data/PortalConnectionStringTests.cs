@@ -94,6 +94,34 @@ public class PortalConnectionStringTests
     }
 
     [Theory]
+    [InlineData(null, "s3cret", "portal", "PORTAL_DBNAME")]
+    [InlineData("gts_portal", null, "portal", "PORTAL_USERNAME")]
+    [InlineData("gts_portal", "s3cret", null, "PORTAL_PASSWORD")]
+    [InlineData("", "", "", "PORTAL_DBNAME, PORTAL_USERNAME, PORTAL_PASSWORD")]
+    public void The_partial_injection_message_names_exactly_which_variables_are_missing(
+        string? database, string? username, string? password, string expectedMissing)
+    {
+        // The operator fixing a mis-keyed deployment must not guess which of
+        // the three variables is absent: the message names the missing ones
+        // (variable NAMES only — values are never interpolated).
+        var act = () => PortalConnectionString.Resolve(
+            host: "portal-db", port: "5432", database: database,
+            username: username, password: password, fallback: Fallback);
+
+        var message = act.Should().Throw<InvalidOperationException>().Which.Message;
+
+        message.Should().Contain(expectedMissing);
+        foreach (var name in new[] { "PORTAL_DBNAME", "PORTAL_USERNAME", "PORTAL_PASSWORD" })
+        {
+            if (!expectedMissing.Contains(name))
+            {
+                message.Should().NotContain(name,
+                    "the message must name exactly the variables that are missing");
+            }
+        }
+    }
+
+    [Theory]
     [InlineData("not-a-port")]
     [InlineData("0")]
     [InlineData("70000")]
@@ -165,6 +193,30 @@ public class PortalConnectionStringTests
         };
 
         parsed["Password"].Should().Be("pa\"ss");
+    }
+
+    [Theory]
+    [InlineData("\tpass\t")]
+    [InlineData("pa\u0001ss")]
+    [InlineData("pa\u001Bss")]
+    public void Whitespace_and_control_characters_are_quoted_so_the_value_round_trips(string password)
+    {
+        // Observed BCL parser behavior on the target runtime (.NET 8): an
+        // UNQUOTED value with leading/trailing whitespace arrives TRIMMED
+        // ("\tpass\t" parses as "pass" — the credential silently changes),
+        // and an unquoted value carrying a control character makes the
+        // parser REJECT the string outright. Quoting must preserve the
+        // exact value.
+        var resolved = PortalConnectionString.Resolve(
+            host: "portal-db", port: "5432", database: "gts_portal",
+            username: "portal", password: password, fallback: Fallback);
+
+        var parsed = new System.Data.Common.DbConnectionStringBuilder
+        {
+            ConnectionString = resolved!,
+        };
+
+        parsed["Password"].Should().Be(password);
     }
 
     [Fact]

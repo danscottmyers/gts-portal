@@ -445,6 +445,11 @@ The digest pin matches by exact string: the image placeholder in
 workflows' `IMAGE_NAME` must all equal `gts-portal`. Reproduced locally per
 standards §9a (see the decision log entry).
 
+Recovery note: the version cut runs **before** the image build — a failed
+image job leaves the bump commit and `v<version>` tag behind. Recovery is
+delete the tag and re-run the workflow (the re-run cuts the next patch
+version from the already-bumped `VERSION`).
+
 ### Platform contract (what the manifest sets)
 
 | Concern | Value | Why |

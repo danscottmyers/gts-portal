@@ -1886,3 +1886,77 @@ Verified through the script on BOTH hosts after the fix:
 - Untouched-code sanity: backend 209 (33 Weather + 47 Core + 129 Api) and
   frontend 158 suites green (the README's "164" predates the suite's
   growth).
+
+## 2026-12-02 - Code-quality review fixes: cache header, CNPG error detail, quoting predicate, workflow guard (review fix)
+
+The code-quality review of `18213e4..70dd53b` returned only Minor/Nit
+findings; each applied with its test or verified render, nothing outside
+scope:
+
+- **`/api/v1/config` sets `Cache-Control` on the success path only.** The
+  directive was assigned before the misconfiguration branch, so the
+  `CONFIGURATION_MISSING` 500 carried the same explicitly cacheable header -
+  a cached failure pinned at every proxy for five minutes. The assignment
+  moved below the null/misconfiguration check, and a negative assertion in
+  `PortalConfigEndpointsTests` pins that the 500 carries no `Cache-Control`
+  at all (the review noted no test would have caught the regression).
+- **The partial-injection message names WHICH variables are missing.**
+  `PortalConnectionString.Resolve` said "PORTAL_DBNAME, PORTAL_USERNAME and
+  PORTAL_PASSWORD must all be injected too" even when only one was absent.
+  The message now interpolates `string.Join(", ", missing)` over the fixed
+  variable NAMES - built from the `*VariableEnv` constants so a rename
+  cannot drift from the message, and values are never interpolated (no
+  secret can reach the text). A new theory pins the exact behavior: a
+  single-missing message names only that variable, the all-missing message
+  names all three.
+- **`Escape` quotes whitespace of any kind and control characters.** The
+  predicate covered space-only padding while the doc comment claimed BCL
+  builder semantics. Probed on the target runtime (.NET 8.0.34): an
+  UNQUOTED `\tpass\t` arrives at the parser as `pass` (leading/trailing
+  whitespace TRIMMED - the credential silently changes), and an unquoted
+  value carrying a control character (SOH, ESC) makes the parser REJECT the
+  string outright ("Format of the initialization string does not conform to
+  specification"). The predicate now quotes on leading/trailing
+  `char.IsWhiteSpace` of any kind (`value.Trim() != value`) and on any
+  `char.IsControl`; round-trip theories pin `\tpass\t`, `pa\u0001ss` and
+  `pa\u001Bss` through the BCL parser - each red before the fix, green
+  after.
+- **build.yaml carries a workflow-level concurrency guard** (`group:
+  build-${{ github.ref }}-release`, `cancel-in-progress: false`): two
+  near-simultaneous master pushes now QUEUE rather than both read the same
+  VERSION and race the tag push. Tradeoff, stated in the workflow comment:
+  a queued release waits for the previous one's release tail - correct,
+  because canceling the ACTIVE run could strand a version cut that already
+  pushed its bump commit and tag. The group is per-ref, so a side-branch
+  dispatch never queues behind a master release.
+- **run-e2e.ps1 comment/format nits only (no behavior change):**
+  `ConvertTo-ProcessArgument`'s comment now names its real consumer
+  (cmd.exe, not the CRT - `%VAR%` expansion and `^`/`&` need cmd-level
+  escaping; `-WorkingDirectory` is what keeps the space-containing repo
+  path out of the command line), the inner `finally { Pop-Location }` and
+  the outer `finally` split onto separate lines, and the empty `elseif`
+  dotnet-repair branch was dropped with its comment folded above the `if`.
+  Parse-checked clean under Windows PowerShell 5.1 and pwsh 7.
+
+README: one recovery line added near the merge-to-deploy flow - the version
+cut runs BEFORE the image build, so a failed image job leaves the bump
+commit and `v<version>` tag behind; recovery is delete the tag and re-run
+(the re-run cuts the next patch version from the already-bumped VERSION).
+
+### Follow-up dispositions (recorded, deliberately NOT fixed here)
+
+- **SHA-pin the third-party GitHub Actions** (currently major-tag pins;
+  the workflows hold write permissions): pending the org's accepted pin
+  policy - hardening ahead of an org rule would churn every workflow on the
+  next pin refresh.
+- **`promote.yaml` `permissions: contents: write` -> `contents: read`:**
+  only after verifying what `release-promote-to-environment@v1` actually
+  needs - tightening blindly risks breaking a promotion mid-release.
+- **Digest-pin the Dockerfile base images** (`node:24-alpine`, `sdk:8.0`,
+  `aspnet:8.0`): the built app image is already digest-pinned by the
+  platform overlay, so base-image pins are build-reproducibility hardening,
+  not a gap in what gets deployed.
+- **`keyvault-env-sync.py` duplicate-key detection:** the file is a
+  byte-copy of the vetted skill template; forking it for one hardening is a
+  tradeoff to weigh when the first real secret arrives (until then
+  `ALLOWED_KEYS` is empty and every push is refused anyway).

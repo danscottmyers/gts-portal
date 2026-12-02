@@ -112,11 +112,10 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
 # Get-Command and then fails `dotnet run` with "No .NET SDKs were found"
 # (observed 2026-12-01: the API never came up and the run died silently).
 # The documented workstation SDK lives in LOCALAPPDATA - prefer it whenever
-# it exists, exactly as the README's gotcha note says.
+# it exists, exactly as the README's gotcha note says. Nothing is repaired
+# otherwise; dotnet's own error will surface if it is missing.
 if (Test-Path "$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe") {
     $env:Path = "$env:LOCALAPPDATA\Microsoft\dotnet;$env:Path"
-} elseif (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
-    # Nothing to repair; dotnet's own error will surface if it is missing.
 }
 
 function ConvertTo-ProcessArgument([string]$Value) {
@@ -125,6 +124,12 @@ function ConvertTo-ProcessArgument([string]$Value) {
     # way .NET Core's ArgumentList would. Nothing this script passes needs
     # either half today - the rule is written down so a future argument
     # that grows spaces cannot silently change how cmd sees the line.
+    # Consumer note: the string feeds cmd.exe, NOT the CRT - cmd applies no
+    # CRT backslash rules and expands %VAR% and treats ^/& specially, so a
+    # future argument carrying spaces AND %/^/& needs cmd-level escaping,
+    # not this helper. What keeps the space-containing repo path OUT of the
+    # command line is -WorkingDirectory (the load-bearing design), not this
+    # function.
     if ($Value -match '\s') { '"' + ($Value -replace '"', '\"') + '"' } else { $Value }
 }
 
@@ -284,7 +289,8 @@ try {
         $script:code = $LASTEXITCODE
     } finally {
         Pop-Location
-    }} finally {
+    }
+} finally {
     # --- 5. tear down ONLY what this script started --------------------------
     Stop-HeldProcess -Process $apiProcess
     Stop-HeldProcess -Process $viteProcess

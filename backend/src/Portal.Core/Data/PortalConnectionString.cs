@@ -68,13 +68,30 @@ public static class PortalConnectionString
             return fallback;
         }
 
-        if (string.IsNullOrWhiteSpace(database) ||
-            string.IsNullOrWhiteSpace(username) ||
-            string.IsNullOrWhiteSpace(password))
+        var missing = new List<string>(3);
+        if (string.IsNullOrWhiteSpace(database))
         {
+            missing.Add(DatabaseVariableEnv);
+        }
+
+        if (string.IsNullOrWhiteSpace(username))
+        {
+            missing.Add(UsernameVariableEnv);
+        }
+
+        if (string.IsNullOrWhiteSpace(password))
+        {
+            missing.Add(PasswordVariableEnv);
+        }
+
+        if (missing.Count > 0)
+        {
+            // The variable NAMES only (constants, never the values) - an
+            // operator fixing a mis-keyed deployment must not guess which
+            // of the three is absent.
             throw new InvalidOperationException(
                 $"The Postgres backing-service environment is incomplete: {HostVariableEnv} is set, " +
-                "but PORTAL_DBNAME, PORTAL_USERNAME and PORTAL_PASSWORD must all be injected too. " +
+                $"but {string.Join(", ", missing)} must be injected too. " +
                 "Connection details arrive from the platform (resourceRequirements, resourceName: " +
                 $"{ResourceName}); they are never hand-configured.");
         }
@@ -91,8 +108,11 @@ public static class PortalConnectionString
             portNumber = parsed;
         }
 
-        return $"Host={Escape(host)};Port={portNumber};Database={Escape(database)};" +
-               $"Username={Escape(username)};Password={Escape(password)}";
+        // The missing-check above guarantees all three non-blank; the
+        // compiler cannot follow it through the list build, hence the
+        // null-forgiving operator (never reached with a blank value).
+        return $"Host={Escape(host)};Port={portNumber};Database={Escape(database!)};" +
+               $"Username={Escape(username!)};Password={Escape(password!)}";
     }
 
     /// <summary>Env-var names the platform injects for the portal resource —
@@ -106,14 +126,21 @@ public static class PortalConnectionString
     /// <summary>
     /// Quotes a connection-string value the way Npgsql's builder expects when
     /// the value could otherwise break the key=value pairs: a generated CNPG
-    /// password may contain <c>;</c>, quotes or surrounding whitespace, and a
-    /// raw splice would silently change the parsed credentials. Rules follow
-    /// <see cref="System.Data.Common.DbConnectionStringBuilder"/> semantics —
-    /// quote with double quotes and double any embedded double quote.
+    /// password may carry characters that change or break parsing, and a raw
+    /// splice would silently change the parsed credentials. Quoting happens
+    /// when the value has leading/trailing whitespace of any kind (the BCL
+    /// parser TRIMS it off an unquoted value — <c>"\tpass\t"</c> would arrive
+    /// as <c>pass</c>), contains any control character (tab, newline, and the
+    /// like — an unquoted control character makes the BCL parser REJECT the
+    /// string outright), or contains <c>;</c>, quotes, <c>=</c> or parens —
+    /// then quote with double quotes and double any embedded double quote.
+    /// Round-trips are pinned through the BCL connection-string parser (the
+    /// rules Npgsql follows) in PortalConnectionStringTests.
     /// </summary>
     internal static string Escape(string value)
     {
-        var needsQuoting = value.StartsWith(' ') || value.EndsWith(' ') ||
+        var needsQuoting = value.Trim() != value || // leading/trailing whitespace, any kind
+                           value.Any(char.IsControl) ||
                            value.Contains(';') || value.Contains('\'') || value.Contains('"') ||
                            value.Contains('=') || value.Contains('(') || value.Contains(')');
 
