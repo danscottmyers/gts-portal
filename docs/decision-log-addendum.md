@@ -1994,3 +1994,32 @@ redirects) or the same history is re-pushed there; the org-level secrets
 and variables then take over and the first real image publish + dispatch
 proceeds. The local repo's `origin` points at the personal repo until
 then.
+
+## 2026-12-02 - CI run 1 verdict: backend green in the cloud, two red causes identified
+
+The first push triggered both workflows. Verdicts, job by job:
+
+- **`ci.yml` backend job: green end to end** on the hosted runner - restore,
+  Release build with warnings-as-errors, all 212 non-Docker tests, the
+  coverage floors (80/75/80), and coverage upload. **The 5 Docker-gated
+  real-Postgres tests also ran and passed in their own CI job** (Testcontainers
+  on a hosted runner). The suite we built works in CI exactly as designed.
+- **`ci.yml` frontend job: red at `npm ci`** (~3s) - `ARTIFACTORY_NPM_TOKEN`
+  is a repo secret that does not exist on a personal-account repo, so the
+  composed `.npmrc` carries an empty authToken and the Ashley npm feed 401s
+  instantly. This is the org dependency, not a code defect. Nothing to fix in
+  the repo: the repo secret is added at org onboarding (or at transfer).
+- **`build.yaml`: red at Cut Version** (~1s) - and notably,
+  `p6m-actions/token-exchange@v2` SUCCEEDED even outside the org (still worth
+  confirming with the platform team what it grants). The version cut failed
+  because a hosted runner has no git identity: `git commit` exits instantly
+  with "Author identity unknown". Real bug, ours, in the adapted step - the
+  template's original ran under a tool that handled identity itself. Fixed in
+  this commit by configuring the standard `github-actions[bot]` identity at
+  the top of the step.
+- No version tag was stranded by run 1 (it failed before the cut). Run 2
+  (triggered by this fix) is EXPECTED to cut and strand `v0.1.1`: the build
+  job will complete (version cut now works), then the image job fails at the
+  npm feed for the same missing-token reason. The stranded tag is harmless on
+  a personal repo and the recovery (delete tag, re-run) is in the README -
+  after the org transfer, org secrets make the whole tail green.

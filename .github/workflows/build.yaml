@@ -131,6 +131,12 @@ jobs:
         id: cut-patch
         run: |
           set -euo pipefail
+          # The hosted runner has no git identity - without this the commit
+          # below fails instantly with "Author identity unknown" (observed in
+          # CI run 1, 2026-12-02: the step died in ~1s before any version was
+          # cut). This is GitHub's standard Actions bot identity.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           level="${{ inputs.version-level || 'patch' }}"
           case "$level" in
             major|minor|patch) ;;
