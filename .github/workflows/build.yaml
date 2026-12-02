@@ -143,7 +143,12 @@ jobs:
             *) echo "::error::version-level must be patch, minor or major (got '$level')"; exit 1 ;;
           esac
           version=$(cat VERSION)
-          major=${version%.*}; rest=${version#*.}
+          # Guard: VERSION must be exactly X.Y.Z (three components).
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::VERSION '$version' is not X.Y.Z"; exit 1; }
+          # NOTE: %%.* (not %.*): %.* strips only the LAST component, so on
+          # "0.1.0" major became "0.1" and the patch bump minted a
+          # four-component v0.1.1.1 tag (observed 2026-12-02, CI run 2).
+          major=${version%%.*}; rest=${version#*.}
           minor=${rest%.*}; patch=${rest#*.}
           case "$level" in
             major) major=$((major+1)); minor=0; patch=0 ;;

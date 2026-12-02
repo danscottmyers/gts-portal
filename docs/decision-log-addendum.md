@@ -2023,3 +2023,16 @@ The first push triggered both workflows. Verdicts, job by job:
   npm feed for the same missing-token reason. The stranded tag is harmless on
   a personal repo and the recovery (delete tag, re-run) is in the README -
   after the org transfer, org secrets make the whole tail green.
+
+## 2026-12-02 - CI run 2: the version cut ran, and minted a malformed `v0.1.1.1`
+
+The git-identity fix worked - Cut Version executed. But the semver math
+used `${version%.*}` for the major component, which strips only the LAST
+dot-segment: on `0.1.0` that made major = `0.1`, and the patch bump produced
+`0.1.1.1`. The tag `v0.1.1.1` was pushed to the remote (stranded, malformed)
+along with the bump commit. Fixes in this commit: `%%.*` (strip the LONGEST
+match, i.e. everything after the first component), an X.Y.Z guard that fails
+the step loudly on any non-three-component VERSION, the remote tag deleted,
+and the remote `VERSION` reset to `0.1.0` so the next run cuts a clean
+`v0.1.1`. The run's remaining red was the image job at the npm feed - the
+org-credential gap, as predicted; the version machinery itself is now sound.
