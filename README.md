@@ -27,7 +27,7 @@ frontend is React + TypeScript (Vite).
 
 | Tool | Version | Notes |
 |---|---|---|
-| .NET SDK | 8.0.x | `global.json` pins `8.0.428` (`rollForward: latestFeature`) |
+| .NET SDK | 8.0.x | `global.json` pins `8.0.428` (`rollForward: latestFeature`) at `%LOCALAPPDATA%\Microsoft\dotnet`. **Gotcha:** a `dotnet.exe` on the PATH WITHOUT an SDK (e.g. `C:\Program Files\dotnet`) passes `Get-Command dotnet` and then fails every `dotnet` command with "No .NET SDKs were found" — prepend `%LOCALAPPDATA%\Microsoft\dotnet` to your PATH (the dev scripts do this repair themselves; verified 2026-12-01). |
 | Node.js | 24.x | matches CI (`node-version: 24`); npm 11 |
 | Git | any recent | |
 | Docker-compatible engine | Docker Desktop or Rancher Desktop | Runs the dev stack (`docker compose up -d`): the Postgres + Keycloak containers. **Rancher Desktop gotcha:** with `pathManagementStrategy: manual` its CLI is **not on PATH by default** — add `%LOCALAPPDATA%\Programs\Rancher Desktop\resources\resources\win32\bin` to your PATH (verified: `docker compose` works from that directory alone; new shells only). |
@@ -61,6 +61,8 @@ GTS Portal/
 │   (plus playwright.config.ts, .stylelintrc.json, lighthouserc.json)
 ├── docs/                              # design.md, decision-log-addendum.md, plans/
 ├── docker-compose.yml                 # dev stack: Postgres 16 + Keycloak 26.8.2 (restart: unless-stopped)
+├── Dockerfile                         # the single P6M PlatformApplication image (SPA merged into the API)
+├── .dockerignore                      # build-context filter (node_modules, bin/obj, test artifacts stay out)
 ├── keycloak/import/                   # dev realm: gts-portal-dev-realm.json (imported on first start)
 ├── scripts/check-coverage.ps1         # backend coverage gate
 ├── scripts/run-e2e.ps1                # E2E orchestration: compose-if-down, API, Vite, Playwright
@@ -103,9 +105,13 @@ Optional tuning keys (defaults live in code, all currently optional):
 | `Weather:GeocoderBaseUrl` | US Census Geocoder base address | `https://geocoding.geo.census.gov` |
 | `Weather:GeocoderTimeoutSeconds` | Geocoder per-request budget (seconds) | `5` |
 
-The frontend reads its OIDC values from committed, non-secret env vars in
-`frontend/.env.development`: `VITE_OIDC_AUTHORITY` and `VITE_OIDC_CLIENT_ID`
-(same realm and client as the backend).
+The frontend reads its OIDC values at RUNTIME from the public
+`GET /api/v1/config` endpoint (the backend answers them from the SAME
+`Authentication:Keycloak:*` configuration keys — one source of truth). The
+committed `frontend/.env.development` values (`VITE_OIDC_AUTHORITY` /
+`VITE_OIDC_CLIENT_ID`) are only the FALLBACK used when the endpoint is
+unreachable; a production build succeeds with no `VITE_*` env set (see the
+decision log, 2026-12-01).
 
 ### 2. Database
 
@@ -165,7 +171,9 @@ also resets Keycloak, for the same no-volume reason.)
 dotnet run --project backend/src/Portal.Api
 ```
 
-→ http://localhost:5000 (the `http` launch profile, Development environment).
+→ http://localhost:5000 (the `http` launch profile, Development environment;
+the profile ALSO binds `http://localhost:8081` so the readiness probe can be
+exercised locally — `curl http://localhost:8081/health/readiness`).
 Without Postgres/Keycloak up you will see TWO error lines in the log — the
 migrate failure, then the seed failure (each stage logs its own distinct
 Error line) — and the app still listens: every protected route answers the
@@ -206,7 +214,9 @@ what CI's `backend` job runs):
 dotnet test backend/GTS.Portal.sln --filter "RequiresDocker!=true"
 ```
 
-164 tests (33 Weather, 24 Core, 107 Api). The five Docker-gated
+204 tests (33 Weather, 47 Core, 124 Api — the 2026-12-01 platform-readiness
+work added the connection-string resolver tests to Core and the config/
+health/merged-serve suites to Api). The five Docker-gated
 real-Postgres confirmation tests are excluded by that filter; they run
 separately and need a running engine (~1 min — one throwaway
 Testcontainers Postgres on a random port; the compose dev stack's 5432 is
@@ -219,7 +229,7 @@ dotnet test backend/tests/Portal.Api.Tests --filter "RequiresDocker=true"
 5 tests: auto-migrate + seed, unique-index enforcement, the `timestamptz`
 round-trip, grant/revoke/audit over real SQL, and the concurrent-PUT race.
 Without a running engine those five fail at container start — so the
-unfiltered run (`dotnet test backend/GTS.Portal.sln`, 169 tests) requires
+unfiltered run (`dotnet test backend/GTS.Portal.sln`, 209 tests) requires
 Docker too; on a Docker-less machine stick to the filtered default above.
 
 Coverage with the gate:
@@ -232,7 +242,7 @@ pwsh scripts/check-coverage.ps1 -ReportsPath backend/TestResults
 The checker unions the per-project cobertura reports and enforces the floors
 once, repo-wide: **80% statements/lines, 75% branches, 80% functions**
 (exit 0 pass, 1 floor missed, 2 misconfiguration). Current numbers:
-**96.9% / 86.0% / 95.5%** (the filtered run above — the Docker-gated
+**96.0% / 87.5% / 95.5%** (the filtered run above - the Docker-gated
 confirmation tests are not collected here; coverage floors stay enforced
 once, repo-wide). It also prints the critical-surface classes
 (permission resolution, auth policies) against the 95% target — reported
@@ -242,11 +252,11 @@ Frontend:
 
 ```powershell
 cd frontend
-npm test -- --run          # 148 tests
+npm test -- --run          # 158 tests
 npm run test -- --coverage # floors 80/75/80/80 live in vite.config.ts
 ```
 
-Current coverage: **94.85% statements / 89.26% branches / 94.7% functions /
+Current coverage: **94.94% statements / 89.19% branches / 94.5% functions /
 96.56% lines**. A threshold violation exits non-zero.
 
 `npm run lint` (oxlint), `npm run stylelint` and `npm run build` must also
@@ -306,9 +316,62 @@ pwsh scripts/run-e2e.ps1 -- --project=desktop-chromium --headed
   sign-in). `pwsh scripts/run-lighthouse.ps1` builds with the OIDC env
   baked in and asserts per `frontend/lighthouserc.json`:
   performance/accessibility/best-practices >= 90, measured
-  **100/100/100**. (`vite build` does not read `.env.development`; without
-  the two OIDC values the built app throws at boot and Lighthouse would
-  measure a blank page.)
+  **100/100/100**. (The env values are the boot FALLBACK for the measured
+  static bundle: under `vite preview` the /api/v1/config fetch fails — no
+  API running — and the SPA falls back to the baked env, exactly as a
+  `vite preview` smoke test would; a build without env no longer crashes,
+  it boots into the config-error surface instead.)
+
+## Container image (P6M PlatformApplication)
+
+The repo root `Dockerfile` builds the ONE image the platform deploys
+(Ashley Deployment Standards v2.1.2): stage 1 builds the SPA on
+`node:24-alpine`, stage 2 publishes the API on the dotnet 8 SDK, stage 3
+merges both into `aspnet:8.0` at `/app` with `frontend/dist` → `/app/wwwroot`,
+running as the image's non-root `app` user (uid 1654). CI builds
+`linux/amd64` + `linux/arm64` with buildx; a local build is single-arch:
+
+```powershell
+# --secret mounts your ~/.npmrc (registry + token) into the npm ci layer —
+# the token is never a build arg, never in a layer, never in build output.
+# The lockfile resolves ONLY against the Ashley Artifactory feed (supply-
+# chain policy); the mounted .npmrc must point at it.
+docker build --secret "id=npmrc,src=$env:USERPROFILE\.npmrc" -t gts-portal:latest .
+```
+
+The image bakes nothing environment-specific: ports, health, OIDC and the
+database all arrive at RUNTIME.
+
+| Concern | Contract | Who sets it |
+|---|---|---|
+| App port | `ASPNETCORE_URLS` binding `http://+:8080` (0.0.0.0) | the image (`ENV`), overridable per env |
+| Health port | second `ASPNETCORE_URLS` binding `http://+:8081`; `/health/readiness` served ONLY there (plain 200, no auth, no envelope); on the app port the path is NOT routed | the image + config key `HealthChecks:Port` (default `8081`) — keep the two in sync |
+| SPA OIDC config | `GET /api/v1/config` (public, envelope) answers `{ authority, clientId }` from `Authentication:Keycloak:*` | per-env config (P6M `spec.config`) |
+| Database | `PORTAL_HOST`/`PORTAL_PORT`/`PORTAL_DBNAME`/`PORTAL_USERNAME`/`PORTAL_PASSWORD` env vars assembled by the app (`resourceName: portal` CNPG grant); `ConnectionStrings:Portal` is the local-dev fallback | the platform's backing-service injection |
+| Weather user agent | `Weather__NwsUserAgent` — REQUIRED (options validation fails the boot without it) | per-env config (P6M `spec.config` / Key Vault) |
+| Keycloak | `Authentication__Keycloak__Authority` / `__Audience` / `__ClientId` | per-env config |
+
+Local smoke run (the API boots without a database — the seeder logs its
+failure non-fatally and the readiness probe stays healthy):
+
+```powershell
+docker run --rm -p 8080:8080 -p 8081:8081 `
+  -e Weather__NwsUserAgent='GTS-Portal-Weather/0.1 (local; contact@example.gov)' `
+  -e Authentication__Keycloak__Authority='http://localhost:8080/realms/gts-portal-dev' `
+  -e Authentication__Keycloak__Audience='gts-portal' `
+  -e Authentication__Keycloak__ClientId='gts-portal' `
+  gts-portal:latest
+# then: http://localhost:8081/health/readiness -> 200 Healthy (plain text)
+#       http://localhost:8080/                -> the SPA shell
+#       http://localhost:8080/api/v1/me       -> 401 envelope
+#       http://localhost:8080/api/v1/nope     -> plain 404 (never index.html)
+```
+
+`readOnlyRootFilesystem: true` is safe: the app writes nothing outside
+`/tmp` (static files are read, DataProtection is unused on the JWT-bearer
+path, logging is console-only) — verified with `docker run --read-only
+--tmpfs /tmp`. The full contract narrative lives in the decision log
+(2026-12-01 entries).
 
 ## CI
 
@@ -348,6 +411,126 @@ repo is pushed, branch protection must mark `backend`,
 `backend-real-postgres` and `frontend` as required status checks for the
 "block merge on failure" clause to be real.
 
+## P6M deployment (a1p-apps dev)
+
+The platform manifests and the deployment pipeline are **Phase 2 (2026-12-01)**:
+`.platform/kubernetes/` (base + `dev`/`stg`/`prd` overlays) and
+[`.github/workflows/build.yaml`](.github/workflows/build.yaml) /
+[`promote.yaml`](.github/workflows/promote.yaml), written against the Ashley
+Deployment Standards v2.1.2. Everything below the first deploy is **pending
+org-side onboarding** — the checklist at the end of this section is the gate.
+
+### What deploys where
+
+ONE PlatformApplication (`gts-portal`, namespace `gts-portal`) to the
+`a1p-apps` org's **dev** cluster (`a1p-apps-dev-<region>`, hostnames end
+`.a1p6m.run`). The single image serves the merged SPA + API (see "Container
+image"); there is no second app. The merge→deploy flow (standards §9a):
+
+```
+merge to master
+  -> build.yaml: version cut (root VERSION file) -> multi-arch image pushed
+     to ashleyfurniture.jfrog.io/a1p-apps-docker-local/applications/gts-portal
+     -> GitHub release v<version> carrying digest.txt
+     -> digest dispatched for environment dev
+  -> a1p-apps/.platform pins the digest in kubernetes/gts-portal/dev/kustomization.yaml
+  -> Argo syncs; kustomize replaces the `gts-portal:latest` SHORT placeholder
+     in spec.deployment.image (the images path is wired in
+     base/application_customizations.yaml)
+```
+
+The digest pin matches by exact string: the image placeholder in
+`base/application.yaml`, the `kubernetes/gts-portal` folder in the org
+`.platform` repo, the dispatch's `directory-name`/`image-name`, and the
+workflows' `IMAGE_NAME` must all equal `gts-portal`. Reproduced locally per
+standards §9a (see the decision log entry).
+
+### Platform contract (what the manifest sets)
+
+| Concern | Value | Why |
+|---|---|---|
+| Ports | `ASPNETCORE_URLS: "http://+:8080;http://+:8081"`; `deployment.ports` 8080/8081; `readinessProbe` 8081 `/health/readiness` | the platform contract; matches the image `ENV` and `HealthChecks__Port` |
+| Ingress | `enabled`, `internal`, `oidc: false`, `path: /` | the app does its own OIDC (public PKCE client) — a platform proxy would be a second sign-in |
+| Database | `resourceRequirements`: `postgresql` / `cnpg` / `resourceName: portal` / `dbName: "gts_portal"` | the platform injects `PORTAL_HOST/PORT/DBNAME/USERNAME/PASSWORD`, which `PortalConnectionString` assembles — `resourceName: portal` is a CODE contract (pinned by `PortalConnectionStringTests`) |
+| CNPG sizing | dev: `instances: "1"` (throwaway dev data — the standard permits it only there), `nodeCapacityType: "on-demand"` (a database is state); stg/prd: TODO, defaults are 3 instances / 20Gi / backups on | per-env sizing lives in the patches |
+| Root filesystem | `readOnlyRootFilesystem: true` | the app writes nothing outside `/tmp` (verified with `docker run --read-only --tmpfs /tmp`) |
+| Placement | default (spot, both architectures) | stateless app; the image is multi-arch for exactly that |
+| Autoscaling | default CPU HPA (min 2 / max 10) | stateless; JWT bearer, no server-side session state, no affinity rule needed |
+
+### No secrets (on purpose)
+
+The app reads **no secret environment variables today**: the SPA signs in
+itself (public PKCE OIDC client), and Postgres credentials arrive from the
+CNPG injection, not a vault. Per the standard's rule ("keys from the env
+vars the app reads"), `spec.secrets` is **omitted entirely** — no vault is
+provisioned until a real secret arrives. The tooling is staged anyway:
+`scripts/keyvault-env-sync.py` (its `ALLOWED_KEYS` is empty, so any push is
+refused) and a keys-only `.env.example`, with a scoped
+`.platform/kubernetes/.gitignore` (`.env.*` except `.env.example`; the root
+`.gitignore` keeps ignoring only bare `.env` because
+`frontend/.env.development` is intentionally committed).
+
+### Configuration keys per environment
+
+`spec.config` in the env patches carries `ACTIVE_ENV` (platform convention
+marker; the app does not read it) and will carry the per-env Keycloak values:
+
+- `Authentication__Keycloak__Authority`, `__Audience`, `__ClientId` —
+  **deliberately ABSENT until the identity team registers the client for the
+  DEV1 hostname** (ticket drafted). Absent keys keep the designed failure
+  mode: the API boots, `/api/v1/config` answers the `CONFIGURATION_MISSING`
+  500 envelope, the SPA shell stays signed out. A placeholder value would
+  look configured while pointing OIDC at a nonexistent realm.
+- `Weather__NwsUserAgent` — REQUIRED (options validation fails the boot
+  without it), env-neutral, set in **base** with a `TODO(confirm-contact)`
+  placeholder contact address.
+- The ingress hostname is **default-generated on the first deploy** (no
+  `hostnames` entry); pin it in the dev patch afterwards, read from the
+  cluster's HTTPRoute — never guessed.
+
+### Org-side prerequisites (the checklist)
+
+- [ ] **Repository on GitHub in the `a1p-apps` org** (the repo is local-only
+  until then; every CI prerequisite below assumes it).
+- [ ] **`.platform` onboarding**: the platform team registers `gts-portal`
+  in `a1p-apps/.platform` (folder `kubernetes/gts-portal`) and issues the
+  repo secret `P6M_UPDATE_MANIFEST_TOKEN` — without onboarding the digest
+  dispatch is accepted but written nowhere.
+- [ ] **Org variables**: `P6M_ARTIFACTORY_HOSTNAME` (`ashleyfurniture.jfrog.io`),
+  `P6M_ARTIFACTORY_PROJECT` (`a1p-apps`), `P6M_PLATFORM_DISPATCH_URL`,
+  optionally `P6M_IMAGE_PLATFORMS` (defaults to `linux/amd64,linux/arm64`).
+- [ ] **Org secrets**: `P6M_ARTIFACTORY_USERNAME`,
+  `P6M_ARTIFACTORY_IDENTITY_TOKEN` (docker registry login). **Repo secret**:
+  `ARTIFACTORY_NPM_TOKEN` (npm read scope — same secret `ci.yml` needs;
+  without it the image's `npm ci` layer 401s).
+- [ ] **GitHub environments** `stg` and `prd` in the repo settings, with
+  approvers — `promote.yaml` targets them and fails without them.
+- [ ] **Identity team**: register the Keycloak client for the DEV1 hostname
+  (the authority/client-id TODO in the dev patch; the redirect URI must
+  match the generated hostname exactly).
+- [ ] **Key Vault admins**: on the day a real secret arrives, add the
+  `spec.secrets` block with `admins` = the **owning team's Entra group
+  object IDs** (display name in a trailing comment) — the platform-team
+  group used by other apps must not own this app's vault.
+- [ ] **`Weather__NwsUserAgent` contact** — replace the
+  `TODO-confirm-contact` placeholder with a real team mailbox before the
+  first deploy.
+
+### After the first deploy (verify, don't assume)
+
+Dispatch accepted (the publish job's "Update Application Manifest" step) →
+digest written (`a1p-apps/.platform`, `kubernetes/gts-portal/dev`) → digest
+applied (`kubectl -n gts-portal get deploy gts-portal -o
+jsonpath='{.spec.template.spec.containers[*].image}'` shows `@sha256:…`) →
+pods Ready on spot nodes → HTTPRoute exists → `PORTAL_*` env vars present
+(`kubectl -n gts-portal exec deploy/gts-portal -- env | grep PORTAL`, names
+only) → `/health/readiness` answers 200 without auth. Allow minutes; the
+first deploy may briefly CrashLoop or stay un-Routing while CNPG provisions
+and the digest pin lands. Fields to re-confirm against the live CRD at
+verify time: `deployment.readOnlyRootFilesystem` (present in the crds-skill
+capture from a different org's cluster) and the CNPG parameter names via
+`kubectl get resourcecapability -o yaml`.
+
 ## Known limitations (iteration one)
 
 - **`directAccessGrantsEnabled: true` on the dev-realm client** — the direct
@@ -367,8 +550,12 @@ repo is pushed, branch protection must mark `backend`,
   and the geolocation-denied path is stubbed at the `navigator.geolocation`
   seam on Firefox only (its headless permission prompt pends forever).
 - **No PWA/offline support**, by explicit non-goal.
-- **No deployment manifests** — configuration is P6M-shaped (providers only,
-  Key Vault on P6M), but nothing deploys anywhere yet.
+- **The P6M manifests and CI pipeline are in; the first deploy is not.**
+  Phase 2 (2026-12-01) added `.platform/kubernetes/` and the
+  `build`/`promote` workflows on top of the app-side readiness (Dockerfile,
+  merged serve, runtime config, health port, CNPG env support); what still
+  gates an actual deployment is the org-side onboarding checklist in
+  "P6M deployment (a1p-apps dev)" - nothing has deployed anywhere yet.
 - **No rate limiting in the app itself** — design §7 places it at the
   gateway; deferred to the P6M gateway, with a recorded condition for any
   gateway-less deployment (final-review dispositions in the decision log).

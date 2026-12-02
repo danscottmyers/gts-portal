@@ -1,17 +1,20 @@
-# run-lighthouse.ps1 — build the production bundle with the OIDC config
+# run-lighthouse.ps1 - build the production bundle with the OIDC config
 # baked in, then run Lighthouse CI's assertions against the static dist.
 #
 # WHY the env vars: `vite build` runs in production mode and loads
-# .env.production/.env — NOT the committed .env.development. Without the
-# two OIDC values the built app hits lib/oidc's loud-guard throw at boot
-# and renders NOTHING, and Lighthouse would measure a blank page. The
-# values are the committed dev defaults (non-secrets, see
+# .env.production/.env - NOT the committed .env.development. Since the
+# runtime-config change (decision log 2026-12-01) the SPA resolves its OIDC
+# authority/client id from the public /api/v1/config endpoint at RUNTIME,
+# with the VITE_* values as the FALLBACK for exactly this static-serving
+# case: under `vite preview` the /config fetch fails (no API running), the
+# env fallback decides, and the measured surface stays the honest signed-out
+# shell. Without the env values the app would boot into the config-error
+# surface (a build no longer crashes - it just has nothing to sign in
+# against). The values are the committed dev defaults (non-secrets, see
 # frontend/.env.development); CI sets the same two on its build step.
 #
 # The measured surface is the app's honest static shape: the signed-out
-# shell (sign-in overlay) — the app boots with no backend and fires no
-# API call (pinned by app/__tests__/App.test.tsx), so the auth gate is
-# the whole page.
+# shell (sign-in overlay) - the auth gate is the whole page.
 #
 # Usage (from anywhere): pwsh scripts/run-lighthouse.ps1
 # Scores are asserted per frontend/lighthouserc.json (>=90 in

@@ -48,8 +48,12 @@ export default defineConfig({
       },
     },
     // Vitest runs in mode 'test' and does NOT read .env.development; mirror
-    // the dev values so modules that read import.meta.env at load time
-    // (lib/oidc.ts) behave under test the same way they do under `vite dev`.
+    // the dev values so the OIDC env FALLBACK behaves under test the same
+    // way it does under `vite dev`. Precedence (lib/oidc.ts): the runtime
+    // /api/v1/config endpoint wins; these env values are the fallback the
+    // boot uses when the endpoint is unreachable (as in jsdom, where the
+    // relative fetch fails) — production builds require NEITHER at build
+    // time, because the runtime config is what serves every environment.
     env: {
       VITE_OIDC_AUTHORITY: 'http://localhost:8080/realms/gts-portal-dev',
       VITE_OIDC_CLIENT_ID: 'gts-portal',

@@ -1571,3 +1571,249 @@ discovered:
   once the numbers are observed in CI. No nightly `schedule` cron was
   added - it would fire before the first manual validation proves the
   stack wiring; add it with the first successful dispatch run.
+
+## 2026-12-01 - Merged-serve mode: one image serves the SPA and the API (DEV1/P6M prep)
+
+Phase 1 of the DEV1 (P6M a1p-apps) deployment makes the app a proper
+single-image PlatformApplication (Ashley Deployment Standards v2.1.2): a
+multi-stage `Dockerfile` at the repo root builds the SPA (node:24-alpine),
+publishes the API (dotnet SDK 8.0), and merges `frontend/dist` into the
+runtime image at `/app/wwwroot` (aspnet:8.0, non-root `app` user).
+
+- **The mode is a fact of the filesystem, not of configuration.** Program
+  activates merged-serve only when `{ContentRoot}/wwwroot` exists - the
+  container image puts it there; `dotnet run` (launchSettings, :5000) and the
+  default test factories have no wwwroot and stay API-only. No config key can
+  accidentally half-activate the mode, and local dev is unchanged: Vite on
+  :5173 with its /api proxy stays the dev frontend surface.
+- **Static files run AFTER the auth middleware** (platform guidance), but the
+  SPA assets stay public: a static-file request matches no endpoint, so
+  authorization has nothing to evaluate, and `UseStaticFiles` short-circuits
+  only for real files under wwwroot. Every `/api` endpoint keeps its own
+  `RequireAuthorization` - pinned by a merged-mode test that asserts the
+  anonymous 401 envelope on /me.
+- **Unmatched `/api/*` keeps the plain API 404, never the shell.** The SPA
+  fallback (`MapFallbackToFile("index.html")`) would otherwise answer EVERY
+  unmatched path with index.html and 200. An explicit `/api/{**catch}`
+  endpoint returning the plain 404 wins endpoint selection over the fallback
+  (literal prefix > catch-all), preserving the 2026-11-16 decision that API
+  404s stay plain - the same empty-body 404 as API-only mode, asserted in
+  both modes. `/health/{**catch}` gets the same guard: a probe pointed at
+  the wrong port must never be answered with a 200 HTML page.
+- **The image bakes no environment-specific values.** The SPA build runs
+  with no `VITE_*` env (runtime config replaces them - next entry); the API
+  stage bakes nothing per-env either. One digest serves every environment.
+
+## 2026-12-01 - Runtime OIDC config: `/api/v1/config` wins, `VITE_*` is the fallback
+
+The SPA can no longer bake its Keycloak authority/client id at build time
+(one digest, many environments). New public endpoint `GET /api/v1/config`
+answers `{ data: { authority, clientId }, meta }` in the standard envelope,
+`Cache-Control: public, max-age=300`, unauthenticated by design (it is what
+teaches the SPA where to sign in), sourced from the SAME
+`Authentication:Keycloak:*` configuration keys the backend's JwtBearer
+options read - one source of truth, no second copy to drift. These values
+are configuration (URLs and an id), not secrets; the same values ship inside
+every SPA bundle today. A host booted without the keys answers the safe 500
+`CONFIGURATION_MISSING` envelope.
+
+- **Precedence: runtime endpoint WINS; `VITE_*` env is the fallback** used
+  only when the endpoint is unreachable or malformed (dev API down, `vite
+  preview` without the API, unit tests). When neither exists the boot fails
+  LOUDLY - the old import-time guard's posture, relocated to config
+  resolution. `.env.development` stays committed for local dev; a production
+  build succeeds with no `VITE_*` env set (verified - it is the
+  container-build condition).
+- **The loader runs on a raw `fetch`, not `apiFetch`**: it executes before
+  any auth exists (no token provider is wired yet) and must stay independent
+  of the api module so the boot seam is testable with a bare fetch mock.
+- **AuthProvider boot phases**: loading (skeleton, children NOT mounted - a
+  config-less UserManager cannot start a sign-in), ready (manager built from
+  the resolved config), error (full-page surface with a reload affordance -
+  reached only when both sources fail). The loading/error surfaces reuse the
+  established skeleton and error-boundary patterns, and App boot tests pin
+  endpoint-first boot, the skeleton phase, and the error surface.
+- **Lighthouse posture unchanged**: `run-lighthouse.ps1` still bakes the
+  env values; under `vite preview` the /config fetch fails (no API running),
+  the env fallback decides, and the measured surface is the same shell as
+  before.
+
+## 2026-12-01 - Health contract: `/health/readiness` on its own port (8081), plain and unauthenticated
+
+Per the deployment standard (serve health on a separate port with no
+authentication; a static healthy response is acceptable to start):
+
+- `AddHealthChecks()` carries one static healthy check tagged `readiness`.
+  Deliberately NOT a database check: a readiness probe that fails when
+  Postgres blips takes every replica out of rotation at once; real
+  dependency checks come later and only if they SHOULD pull the pod.
+- The endpoint is mapped with `RequireHost("*:8081")` against the second
+  `ASPNETCORE_URLS` binding the image sets (`http://+:8080;http://+:8081`).
+  The port comes from config key `HealthChecks:Port` (default `8081`) - the
+  ONE value the image and the manifest must keep in sync; a moved port moves
+  the endpoint (config-driven, proven by test).
+- **The probe contract is plain**: 200 `Healthy` as text/plain, no envelope,
+  no `API-Version` header, no auth. On the app port the probe path is NOT
+  routed - plain 404 in API-only mode (no endpoint), the `/health` catch-all
+  in merged-serve mode (never index.html).
+- **Test strategy**: TestServer binds no sockets, so the integration tests
+  exercise the same selection layer a real two-port Kestrel run does - the
+  request's Host header (`localhost:8081` matches `*:8081`; `localhost:5000`
+  does not). The real socket behavior is verified against the built
+  container (curl both ports); the Docker-gated confirmation suite is
+  untouched.
+- launchSettings now binds BOTH `http://localhost:5000` and
+  `http://localhost:8081` (the API surface stays :5000; Vite's proxy is
+  unchanged), so local dev can exercise the real health port.
+
+## 2026-12-01 - Backing-service (CNPG) connection details arrive as injected env vars
+
+Per the deployment standard's Backing Services section, the platform grants
+Postgres through `resourceRequirements` and INJECTS connection details as
+`{RESOURCENAME}_{TOKEN}` environment variables - UPPER_SNAKE, for
+`resourceName: portal` that is `PORTAL_HOST`, `PORTAL_PORT`,
+`PORTAL_DBNAME`, `PORTAL_USERNAME`, `PORTAL_PASSWORD`. The application
+assembles the connection string; connection details are NEVER hand-written
+into `spec.config`, a secret, or an env file.
+
+- `Portal.Core.Data.PortalConnectionString.Resolve(...)` is the pure
+  resolution function (unit-tested in Portal.Core.Tests without a host):
+  `PORTAL_HOST` present -> assembled Npgsql string with `PORTAL_PORT`
+  optional at the 5432 default; absent -> the conventional
+  `ConnectionStrings:Portal` fallback verbatim (local compose/dev posture,
+  unchanged); neither -> null, preserving today's fail-at-first-use behavior.
+- **A partial injection fails the boot LOUDLY** (host set but
+  dbname/username/password missing, or a non-numeric port): a mis-keyed
+  connection discovered at first request is the expensive failure mode.
+  Program resolves the string eagerly, outside the DbContext lambda.
+- **Values are escaped per connection-string rules** (quoted when they
+  contain `;`, quotes, `=`, parens or surrounding whitespace; embedded double
+  quotes doubled): the generated CNPG password is arbitrary, and a raw splice
+  would silently change the parsed credentials. Round-trips are asserted
+  through the BCL connection-string parser (the rules Npgsql follows).
+- Phase 2's manifest must request the resource under exactly
+  `resourceName: portal` - the constant is pinned in code and by test, so a
+  rename cannot drift silently away from the env-var prefix.
+
+## 2026-12-01 - E2E harness robustness: SDK-less dotnet on PATH and Vite's stdin EOF exit (DEV1/P6M prep verification)
+
+Two environment interactions surfaced while verifying the platform-readiness
+work through `scripts/run-e2e.ps1` (both fixed in the script, neither is an
+app change):
+
+- **A PATH `dotnet.exe` without an SDK is not a working dotnet.** This
+  workstation carries `C:\Program Files\dotnet\dotnet.exe` with NO SDKs; it
+  passes the script's old `Get-Command dotnet` repair check and then fails
+  `dotnet run` with "No .NET SDKs were found" - the API never came up and
+  the run died at the wait. The repair now PREFERS the documented
+  `%LOCALAPPDATA%\Microsoft\dotnet` install whenever it exists (the README
+  prerequisite note records the same gotcha for humans).
+- **The Vite dev server exits when its stdin reaches EOF.** A
+  non-interactive host (CI step, agent harness, `Start-Process` with no
+  console) hands the child a closed stdin and Vite dies silently MID-SUITE -
+  observed as 12 passing tests followed by 26 "Could not connect to server"
+  failures. The script now starts its children through
+  `System.Diagnostics.Process` with an OPEN stdin the script holds for its
+  lifetime (draining stdout/stderr to the same log files), so the dev
+  server survives the whole matrix. Interactive terminal runs never saw
+  this because a console's stdin never closes.
+
+## 2026-12-01 - P6M Phase 2: the `.platform` manifests and the CI deployment pipeline (DEV1)
+
+Phase 2 of the DEV1 deployment: `.platform/kubernetes/` (base + dev/stg/prd
+overlays), `.github/workflows/build.yaml` + `promote.yaml`, the Key Vault
+sync tooling, and the root `VERSION` file. Written against the deployment
+standards v2.1.2 (consulted via the `ashley-standards` MCP
+`get_deployment_standards` - the response carried no standard id/version
+envelope, so the corpus footer's "Version: 2.1.2" is the recorded reference)
+and the `ashley-cloud-p6m-platform-application` skill's templates. The
+choices that a future task will trip over:
+
+- **The name chain is pinned four ways on `gts-portal`.** The
+  `spec.deployment.image` placeholder is the SHORT name (`gts-portal:latest` -
+  a registry-prefixed placeholder is never matched by the digest pin and
+  fails the pod with `InvalidImageName`); the workflows'
+  `IMAGE_NAME`/`APPLICATION_NAME` equal it; the dispatch's
+  `directory-name` equals the org `.platform` folder
+  (`kubernetes/gts-portal`). The standards section 9a reproduction was run
+  locally (a kustomization consuming the dev overlay with a pinned
+  `sha256:000...0` digest renders
+  `ashleyfurniture.jfrog.io/a1p-apps-docker-local/applications/gts-portal@sha256:...`).
+- **`spec.secrets` is OMITTED, and that is the decision.** The app reads no
+  secret environment variables: the SPA signs in itself (public PKCE client)
+  and the API validates Keycloak JWTs - authority and client id are
+  configuration that ships in every SPA bundle - while the Postgres
+  credentials arrive from the CNPG injection, not a vault. The standard's
+  "keys from the env vars the app reads" rule therefore yields an empty set
+  and an empty secrets block is omitted rather than written; no vault is
+  provisioned until a real secret arrives. `scripts/keyvault-env-sync.py`
+  is staged anyway with `ALLOWED_KEYS = set()` (any push is refused until a
+  key is declared) plus a keys-only `.env.example` and a folder-scoped
+  `.gitignore` - the root `.gitignore` keeps ignoring only bare `.env`
+  because `frontend/.env.development` is intentionally committed.
+- **`resourceName: portal` is a code contract, not a manifest choice.**
+  Phase 1 pinned `PortalConnectionString.ResourceName = "portal"` and its
+  tests pin the injected variable names (`PORTAL_HOST/PORT/DBNAME/USERNAME/
+  PASSWORD`); the manifest must request the resource under exactly that
+  name or the prefix drifts away from the code silently.
+- **Per-env CNPG sizing lives in the patches; the patches restate the FULL
+  entry.** `resourceRequirements` is a list and the CRD carries no
+  guaranteed merge key for it, so a partial patch entry would REPLACE the
+  base list and silently drop `dbName` - dev/stg/prd restate
+  resourceType/provider/resourceName/dbName and vary only the sizing
+  parameters. Dev sets `instances: "1"` - legal only because dev-cluster
+  data is regenerable (the standard's throwaway-dev exception, stated in a
+  comment); stg/prd keep the default 3 (TODO-marked for a sizing decision)
+  and never turn backups off. `nodeCapacityType: "on-demand"` (the
+  database-is-state placement rule) sits in base AND in every patch for the
+  same replace-not-merge reason.
+- **The per-env Keycloak keys are ABSENT, not placeholder-valued.** A
+  `TODO(identity-team)` comment marks where
+  `Authentication__Keycloak__{Authority,Audience,ClientId}` go once the
+  identity team registers the DEV1 client (ticket drafted); until then the
+  API boots and `/api/v1/config` answers the designed
+  `CONFIGURATION_MISSING` 500 envelope. A placeholder value would LOOK
+  configured while pointing OIDC at a nonexistent realm - the silent
+  failure the standards' TODO discipline exists to prevent. Same posture
+  for the ingress hostname: no `hostnames` entry (the default hostname is
+  generated on first deploy), pin it from the cluster's HTTPRoute
+  afterwards, and the client's redirect URI must match it exactly.
+- **`Weather__NwsUserAgent` is the one REQUIRED config key**, and it is
+  env-neutral, so it lives in base - with a clearly-marked
+  `TODO(confirm-contact)` placeholder address (NWS asks for a contactable
+  UA identity) that must be replaced before the first deploy.
+- **`readOnlyRootFilesystem: true`** is set under `spec.deployment` - the
+  field's existence is confirmed by the ashley-cloud-p6m-crds field capture
+  (pulled from afi-data-ai-dev-eastus, 2026-11-03), NOT from the a1p-apps
+  cluster; confirming it against `kubectl get crd
+  platformapplications.meta.p6m.dev -o yaml` on the target cluster is on
+  the verify-time list, as is the CNPG parameter set via
+  `kubectl get resourcecapability -o yaml` (no target-cluster access during
+  authoring).
+- **build.yaml is the skill template's shape, adapted for dotnet+node.**
+  Kept: the platforms matrix on native per-arch runners (never qemu), the
+  push-by-digest + `imagetools create` multi-arch assembly, the release
+  carrying `digest.txt` (what promote.yaml consumes), and the
+  master-gating of every release step. Replaced: no test job (ci.yml owns
+  tests on push and PR; job names do not collide), no
+  `js-pnpm-docker-build-publish` (pnpm-specific), the version source is a
+  root `VERSION` file (the csproj carries no `<Version>`; the template's
+  `uv version` equivalent is a bash bump committing
+  `[skip ci] Bump version to X.Y.Z` and tagging `vX.Y.Z`), and the Docker
+  build's `--secret id=npmrc` mount is composed from the REPOSITORY secret
+  `ARTIFACTORY_NPM_TOKEN` - the same secret ci.yml's frontend job
+  authenticates `npm ci` with, not a new name. The template's
+  `p6m-actions/token-exchange@v2` step is carried verbatim (its exact
+  behavior is not documented in the materials at hand; it is the template's
+  identity step before Cut Version, and removing it without platform-team
+  sign-off was the bigger risk). The dispatch action is pinned **`@v1`**,
+  aligned to the skill template's `platform-application-manifest-dispatch@v1`
+  (an earlier draft used `@main`; the template is the reference material and
+  pinning a version is the safer posture). The template's
+  `pull_request: {}` trigger is dropped by decision: PR validation is
+  ci.yml's job.
+- **First-deploy expectations recorded in the README**: CNPG provisioning
+  and the digest pin both take minutes; the pod is Ready without the
+  database (the seeder logs its failure non-fatally), so the honest failure
+  before identity registration is a healthy pod whose `/api/v1/config`
+  answers `CONFIGURATION_MISSING`.

@@ -1,0 +1,36 @@
+# Docker build context for the PlatformApplication image (repo root).
+# The image needs exactly two things: frontend sources (stage 1) and backend
+# sources (stage 2). Everything else stays out of the context — the repo
+# lives on OneDrive and node_modules/test artifacts would otherwise be sent
+# to the daemon on every build.
+
+# Version control and repository metadata
+.git
+.github
+.gitignore
+.editorconfig
+
+# Node artifacts (the image builds frontend/dist fresh in stage 1)
+frontend/node_modules
+frontend/dist
+frontend/test-results
+frontend/playwright-report
+frontend/lighthouse-results
+frontend/.lighthouseci
+frontend/.env*
+frontend/.npmrc
+frontend/coverage
+
+# .NET build output (the image compiles fresh in stage 2)
+**/bin/
+**/obj/
+backend/TestResults/
+
+# Dev-stack and documentation content — not part of the image
+docker-compose.yml
+keycloak/
+docs/
+scripts/
+README.md
+Dockerfile
+.dockerignore
