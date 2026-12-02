@@ -214,9 +214,10 @@ what CI's `backend` job runs):
 dotnet test backend/GTS.Portal.sln --filter "RequiresDocker!=true"
 ```
 
-204 tests (33 Weather, 47 Core, 124 Api — the 2026-12-01 platform-readiness
+211 tests (33 Weather, 54 Core, 124 Api — the 2026-12-01 platform-readiness
 work added the connection-string resolver tests to Core and the config/
-health/merged-serve suites to Api). The five Docker-gated
+health/merged-serve suites to Api; the 2026-12-02 review fixes added the
+partial-injection message and escape-quoting cases). The five Docker-gated
 real-Postgres confirmation tests are excluded by that filter; they run
 separately and need a running engine (~1 min — one throwaway
 Testcontainers Postgres on a random port; the compose dev stack's 5432 is
@@ -229,7 +230,7 @@ dotnet test backend/tests/Portal.Api.Tests --filter "RequiresDocker=true"
 5 tests: auto-migrate + seed, unique-index enforcement, the `timestamptz`
 round-trip, grant/revoke/audit over real SQL, and the concurrent-PUT race.
 Without a running engine those five fail at container start — so the
-unfiltered run (`dotnet test backend/GTS.Portal.sln`, 209 tests) requires
+unfiltered run (`dotnet test backend/GTS.Portal.sln`, 216 tests) requires
 Docker too; on a Docker-less machine stick to the filtered default above.
 
 Coverage with the gate:
