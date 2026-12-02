@@ -1,0 +1,10 @@
+# Key Vault env files carry per-environment secret values - never committed.
+# (.env.example is the keys-only template.)
+#
+# Scoped to .platform/kubernetes/ ON PURPOSE: the repo-root .gitignore
+# deliberately ignores only bare `.env` because frontend/.env.development is
+# intentionally committed (non-secret Vite defaults) - see the root
+# .gitignore's comment. The vault-sync env files use different names
+# (.env.dev/.env.stg/.env.prd) and live here.
+.env.*
+!.env.example

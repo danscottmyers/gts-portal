@@ -1,0 +1,57 @@
+# =============================================================================
+# GTS Portal - staging environment patch (a1p-apps, cluster a1p-apps-stg-<region>).
+#
+# The overlay exists so promotion is a settings change, not a code change
+# (the org's environments include stg). Nothing here is expected to be
+# correct until stg promotion is actually planned - every per-environment
+# value carries a TODO(stg) marker.
+#
+# TODOs are carried as COMMENTS, not as placeholder values: a key that looks
+# set but points at a nonexistent realm/hostname is the silent failure the
+# standards' TODO discipline exists to prevent.
+# =============================================================================
+
+apiVersion: meta.p6m.dev/v1alpha1
+kind: PlatformApplication
+metadata:
+  name: gts-portal
+  namespace: gts-portal
+
+spec:
+  config:
+    ACTIVE_ENV: "stg"
+
+    # TODO(stg): Keycloak for the staging hostname - register the client
+    # (identity team), then set:
+    #
+    #   Authentication__Keycloak__Authority: "https://<keycloak-host>/realms/<stg-realm>"
+    #   Authentication__Keycloak__Audience: "<client-id>"
+    #   Authentication__Keycloak__ClientId: "<client-id>"
+    #
+    # Keys stay ABSENT until then (the app boots and /api/v1/config answers
+    # the CONFIGURATION_MISSING 500 envelope). Values are configuration, not
+    # secrets. Secrets are NEVER copied between environments: the stg vault
+    # gets its own values (see scripts/keyvault-env-sync.py).
+    #
+    # TODO(stg): pin networking.ingress.hostnames to the stg hostname after
+    # its first deploy reads it from the cluster's HTTPRoute; the client's
+    # redirect URI must match it exactly.
+
+  # resourceRequirements is a LIST: the entry is restated IN FULL (a partial
+  # patch entry would replace the base list and drop dbName).
+  resourceRequirements:
+    - resourceType: postgresql
+      provider: cnpg
+      resourceName: portal
+      parameters:
+        dbName: "gts_portal"
+        # TODO(stg): sizing is per-environment by design. The standard's
+        # defaults apply while unset: instances "3" (1 primary + replicas),
+        # storageSize "20Gi" per instance, managed backups ON
+        # (provisionStorage default "true" - leave on for stg data). Set
+        # explicit values after the stg sizing decision; dev runs "1"
+        # because its data is throwaway, stg data is not.
+        # A database is state -> on-demand nodes (standards "Node
+        # Placement"); restated from base because the list is replaced, not
+        # merged.
+        nodeCapacityType: "on-demand"

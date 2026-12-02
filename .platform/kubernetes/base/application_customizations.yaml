@@ -1,0 +1,13 @@
+# IMPORTANT: Changes to this file will be applied to all environments.
+#
+# Teaches kustomize where the image placeholder lives inside the
+# PlatformApplication CRD (Ashley Deployment Standards v2.1.2, "Kustomization
+# Configuration"). The digest-pinning overlay the platform writes into the
+# org .platform repo - kubernetes/gts-portal/<env>/kustomization.yaml with
+# images: [name: gts-portal, newName: <registry>/.../gts-portal, digest:
+# sha256:...] - substitutes spec.deployment.image through this path mapping.
+# The name matched is the SHORT name in base/application.yaml ("The digest
+# name chain" in the ashley-cloud-p6m-platform-application skill).
+images:
+  - path: spec/deployment/image
+    kind: PlatformApplication

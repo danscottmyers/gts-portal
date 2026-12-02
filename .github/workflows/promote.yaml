@@ -1,0 +1,66 @@
+# =============================================================================
+# GTS Portal - promotion to stg/prd (Ashley P6M), from the
+# ashley-cloud-p6m-platform-application skill's templates/promote.yaml with
+# only __APP__ substituted (gts-portal).
+#
+# Sends the digest that ran in dev to the target environment:
+# p6m-actions/release-promote-to-environment downloads the release's
+# digest.txt (published by build.yaml's publish job for <tag>) and dispatches
+# the SAME digest for the target environment - the platform then pins it in
+# a1p-apps/.platform under kubernetes/gts-portal/<env>.
+#
+# PREREQUISITE (repo settings, before the first promotion): GitHub
+# environments named `stg` and `prd` must exist in this repository's
+# settings - add the required approvers there; the environment approval is
+# the production gate. Without them this workflow's `environment:` target
+# fails.
+#
+# After promoting an environment, work through the env patch's TODOs FIRST
+# (its TODO(stg)/TODO(prd) markers: hostname, Keycloak client, database
+# sizing), then follow the verify list in README "P6M deployment (a1p-apps
+# dev)". Secrets are per environment and per org - the stg/prd vaults get
+# their own values, never copies of dev's.
+# =============================================================================
+
+name: Promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        type: choice
+        options:
+          - stg
+          - prd
+      tag:
+        description: "Release tag to promote (e.g., v1.2.3)"
+        required: true
+        type: string
+
+run-name: Promote ${{ inputs.tag }} to ${{ inputs.environment }}
+
+permissions:
+  contents: write
+
+env:
+  IMAGE_NAME: gts-portal      # must equal the kubernetes/gts-portal folder in a1p-apps/.platform (the name chain)
+  APPLICATION_NAME: gts-portal
+
+jobs:
+  promote:
+    name: Promote to ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Promote release
+        uses: p6m-actions/release-promote-to-environment@v1
+        with:
+          tag: ${{ inputs.tag }}
+          environment: ${{ inputs.environment }}
+          repository: ${{ github.repository }}
+          image-name: ${{ env.IMAGE_NAME }}
+          directory-name: ${{ env.APPLICATION_NAME }}
+          update-manifest-token: ${{ secrets.P6M_UPDATE_MANIFEST_TOKEN }}
+          platform-dispatch-url: ${{ vars.P6M_PLATFORM_DISPATCH_URL }}

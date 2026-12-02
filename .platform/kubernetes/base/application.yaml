@@ -1,0 +1,134 @@
+# =============================================================================
+# GTS Portal - the PlatformApplication for the a1p-apps org (P6M).
+#
+# BASE definition: every environment (dev/stg/prd) applies its
+# ../<env>/application_patch.yaml on top of this file. Values that differ per
+# environment (Keycloak realm URLs, ingress hostname, database sizing) live
+# ONLY in the patches (Ashley Deployment Standards v2.1.2, "Platform
+# Application Configuration" - the standards MCP is the source of truth for
+# field options; this file follows its base template).
+#
+# ONE image serves the SPA and the API (merged-serve mode - see the repo-root
+# Dockerfile and README "Container image"): there is no second application.
+#
+# IMPORTANT: Changes to this file will be applied to all environments.
+# =============================================================================
+
+apiVersion: meta.p6m.dev/v1alpha1
+kind: PlatformApplication
+metadata:
+  name: gts-portal
+  namespace: gts-portal
+  labels:
+    p6m.dev/app: gts-portal
+
+spec:
+  # spec.config becomes plain environment variables in the pod. ONLY
+  # env-neutral values live here; per-environment values belong in the
+  # dev/stg/prd patches. Never put a secret here (or in a patch) - see the
+  # no-secrets note below.
+  config:
+    # The platform contract ports (standards "Ports, Config and
+    # Environment"): 8080 application, 8081 health. The image's Dockerfile
+    # bakes the same ENV; stating it here keeps the manifest the contract
+    # the platform sees. Bind 0.0.0.0 ("+") - a 127.0.0.1-bound server is
+    # unreachable from the pod network.
+    ASPNETCORE_URLS: "http://+:8080;http://+:8081"
+    # Program pins /health/readiness to the health port through this config
+    # key (RequireHost("*:8081")). Keep it in sync with the second
+    # ASPNETCORE_URLS binding above.
+    HealthChecks__Port: "8081"
+    # REQUIRED: the Weather module's options validation fails the boot
+    # without it - the user agent weather.gov asks callers to identify
+    # themselves with. Env-neutral (it names the app, not the environment),
+    # so it lives in base rather than per-env patches.
+    # TODO(confirm-contact): replace the placeholder contact with the owning
+    # team's real mailbox before the first deploy - NWS asks for a
+    # contactable identity in the UA string.
+    Weather__NwsUserAgent: "GTS-Portal-Weather/1.0 (Ashley GTS Portal; contact: TODO-confirm-contact@ashleyfurniture.com)"
+
+  deployment:
+    # PLACEHOLDER - the SHORT name only (standards section 9a). The platform
+    # pins the digest by EXACT string match against the images entry
+    # (name: gts-portal) that the build dispatch writes into the org
+    # .platform repo's kubernetes/gts-portal/<env>/kustomization.yaml. A
+    # registry-prefixed placeholder here would never be matched and the pod
+    # would run this literal reference and fail with InvalidImageName.
+    image: gts-portal:latest
+    ports:
+      - protocol: http
+        port: 8080
+      - protocol: http
+        port: 8081
+    readinessProbe:
+      port: 8081
+      path: /health/readiness
+    # The app writes nothing outside /tmp (static files are read-only,
+    # logging is console-only, DataProtection is unused on the JWT-bearer
+    # path - verified with `docker run --read-only --tmpfs /tmp`, see README
+    # "Container image"). Field presence confirmed against the
+    # ashley-cloud-p6m-crds field capture (deployment.* container knobs);
+    # re-confirm against `kubectl get crd platformapplications.meta.p6m.dev
+    # -o yaml` on the target cluster at first-deploy verify time.
+    readOnlyRootFilesystem: true
+
+  networking:
+    ingress:
+      enabled: true
+      internal: true       # internal-only; NOT reachable from the internet
+      # The app does its own OIDC (public PKCE client against Keycloak; the
+      # SPA bootstraps authority/client-id from /api/v1/config). The
+      # platform's OIDC proxy would be a second, duplicate sign-in.
+      oidc: false
+      path: /
+      # No `hostnames`: a default hostname is generated per environment.
+      # Each env patch carries a TODO to pin the real hostname after the
+      # first deploy reads it from the cluster's HTTPRoute.
+
+  # Backing service: the portal database. The platform provisions the CNPG
+  # cluster and INJECTS the connection details into the pod as PORTAL_HOST,
+  # PORTAL_PORT, PORTAL_DBNAME, PORTAL_USERNAME, PORTAL_PASSWORD (the prefix
+  # is this resourceName upper-cased). Portal.Core's
+  # PortalConnectionString assembles the Npgsql string from exactly those
+  # variable names (pinned by PortalConnectionStringTests) - so
+  # `resourceName: portal` is a CODE CONTRACT, not a free choice. Connection
+  # details are NEVER set in config, a secret or a .env file; per-environment
+  # sizing (instances, storageSize) lives in the env patches (standards
+  # "Backing Services": instance sizing is per-environment).
+  resourceRequirements:
+    - resourceType: postgresql
+      provider: cnpg
+      resourceName: portal
+      parameters:
+        dbName: "gts_portal"
+        # A database is state that cannot restart freely -> on-demand nodes
+        # (standards "Node Placement"). The target NodePool must permit
+        # on-demand capacity or the instance pods stay Pending.
+        nodeCapacityType: "on-demand"
+
+  # NO `spec.secrets` ON PURPOSE: the app reads NO secret environment
+  # variables today. The SPA signs users in itself (public PKCE OIDC client)
+  # and the API validates Keycloak JWTs - the realm URL and client id are
+  # configuration, not secrets (the same values ship inside every SPA
+  # bundle), and the Postgres credentials arrive from the CNPG injection
+  # above, not from a vault. The standards' rule - "keys from the env vars
+  # the app reads" - therefore yields an empty set, and an empty secrets
+  # block is omitted entirely (recorded in the decision log, 2026-12-01, P6M
+  # Phase 2). scripts/keyvault-env-sync.py is provisioned anyway with an
+  # EMPTY ALLOWED_KEYS (any push is refused until a key is declared) so the
+  # tooling is in place on the day a real secret arrives - then add:
+  #
+  #   secrets:
+  #     - name: app-secrets
+  #       admins:
+  #         - <entra-group-object-id> # Sg_<owning-team-group-display-name>
+  #
+  # (Entra GROUP object IDs, display name in the trailing comment - the CRD
+  # text's "user identifiers" is not what the org runs.)
+
+  # No workloadSelectors: the platform default is spot nodes, both
+  # architectures (standards "Node Placement") - the image is built
+  # multi-arch (linux/amd64 + linux/arm64) for exactly that.
+  # No autoscaling block: the default CPU HPA (minReplicas 2, maxReplicas 10)
+  # applies and the app is stateless (JWT bearer, no server-side session).
+  # No volumeMounts: no pod-local state; the root filesystem is read-only.

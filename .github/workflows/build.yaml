@@ -1,0 +1,307 @@
+# =============================================================================
+# GTS Portal - the P6M build/release pipeline (Ashley Deployment Standards
+# v2.1.2, sections 9/9a), adapted from the ashley-cloud-p6m-platform-application
+# skill's templates/build.yaml.
+#
+# The template is written for a Python/uv project; per its own header this
+# workflow keeps the SAME SHAPE for this dotnet+node repo:
+#
+#   platforms matrix -> per-arch image built on its NATIVE runner and pushed
+#   BY DIGEST -> the publish job assembles the one multi-arch manifest under
+#   the version tag, cuts the GitHub release (digest.txt is what promote.yaml
+#   consumes) and dispatches the digest to the platform:
+#
+#     merge to master
+#       -> version cut (root VERSION file; "[skip ci] Bump version to X.Y.Z" + v-tag)
+#       -> multi-arch image -> ashleyfurniture.jfrog.io/a1p-apps-docker-local/
+#          applications/gts-portal
+#       -> GitHub release v<version> carrying digest.txt
+#       -> platform-application-manifest-dispatch (environment: dev)
+#          -> a1p-apps/.platform pins the digest under kubernetes/gts-portal/dev
+#
+# Deliberate adaptations from the template (recorded in the decision log,
+# 2026-12-01, P6M Phase 2):
+# - NO test step: .github/workflows/ci.yml owns tests (backend, frontend,
+#   e2e) on push and PR; this workflow only ships what CI already gated.
+#   The docker build itself still exercises npm ci + vite build + dotnet
+#   publish on both architectures.
+# - NO p6m-actions/js-pnpm-docker-build-publish: that action is pnpm-specific;
+#   the image here is a plain buildx of the repo-root Dockerfile (native
+#   per-arch runners, never qemu - YP6M-3779 in the template's comment).
+# - The version source is the root VERSION file: the csproj carries no
+#   <Version> property and the template's `uv version` is uv-specific. Never
+#   edit the version by hand - a manual release IS this workflow dispatched
+#   at a chosen level (standards section 9).
+# - The SPA build inside the Dockerfile resolves ONLY against the Ashley
+#   Artifactory npm feed (artifactory/api/npm/ashley-npm; supply-chain
+#   policy). The feed credential is supplied as the Dockerfile's
+#   `--secret id=npmrc` BuildKit mount, composed at run time from the
+#   ARTIFACTORY_NPM_TOKEN repository secret - the SAME secret ci.yml's
+#   frontend job authenticates npm ci with (README "CI" documents the
+#   prerequisite). Never an ARG/ENV: a build arg is expanded into the RUN
+#   command line, printed in build logs, and visible in `docker history`.
+#
+# ORG-LEVEL prerequisites (see README "P6M deployment (a1p-apps dev)"):
+#   org variables: P6M_ARTIFACTORY_HOSTNAME (= ashleyfurniture.jfrog.io),
+#     P6M_ARTIFACTORY_PROJECT (= a1p-apps), P6M_PLATFORM_DISPATCH_URL,
+#     P6M_IMAGE_PLATFORMS (optional; defaults to both architectures)
+#   org secrets:    P6M_ARTIFACTORY_USERNAME, P6M_ARTIFACTORY_IDENTITY_TOKEN
+#   repo secrets:   P6M_UPDATE_MANIFEST_TOKEN (issued by the platform team at
+#                   onboarding), ARTIFACTORY_NPM_TOKEN (npm read scope)
+#
+# One build per logical change (YP6M-3662): the push run on master owns the
+# release tail. The template's `pull_request: {}` trigger is NOT carried
+# over - by decision, PR validation is ci.yml's job; this workflow runs on
+# push to master and workflow_dispatch only (a dispatch from a side branch
+# builds but cuts/releases/dispatches nothing - every release step below is
+# master-gated).
+#
+# Job names (build/platforms/image/publish) do not collide with ci.yml's
+# (backend/backend-real-postgres/frontend/e2e/lighthouse) - both workflows
+# can run on the same push.
+# =============================================================================
+
+name: Build
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      version-level:
+        description: "Version bump level (merges always bump patch)"
+        required: false
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write   # the version-bump commit, the v-tag and the GitHub release
+  id-token: write   # p6m-actions/token-exchange below
+
+env:
+  # Must equal the folder name in the org .platform repo
+  # (kubernetes/gts-portal) AND the short image name in
+  # .platform/kubernetes/base/application.yaml - the digest name chain
+  # (standards section 9a) pins by exact string match on all of them.
+  IMAGE_NAME: gts-portal
+  APPLICATION_NAME: gts-portal
+  APP_DIR: .                      # the repo-root Dockerfile builds the whole repo
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.cut-patch.outputs.version }}
+      tag: ${{ steps.cut-patch.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Carried verbatim from the skill's template, which runs it immediately
+      # before Cut Version on master (it exchanges the job's GitHub OIDC
+      # identity - hence id-token: write - for the short-lived credential the
+      # platform's release tail is built around). No other step here consumes
+      # an output of it; if the a1p-apps onboarding turns out not to
+      # provision it, remove it with the platform team's sign-off.
+      - name: Token exchange
+        if: github.ref_name == 'master'
+        uses: p6m-actions/token-exchange@v2
+
+      # Version cut (standards section 9: a merge to the default branch bumps
+      # the patch version and tags it; CI commits "[skip ci] Bump version to
+      # X.Y.Z"). The template's `uv version` becomes a bash bump of the root
+      # VERSION file - the csproj carries no <Version> property, and a single
+      # file is language-agnostic for this dotnet+node repo.
+      - name: Cut Version
+        if: github.ref_name == 'master'
+        id: cut-patch
+        run: |
+          set -euo pipefail
+          level="${{ inputs.version-level || 'patch' }}"
+          case "$level" in
+            major|minor|patch) ;;
+            *) echo "::error::version-level must be patch, minor or major (got '$level')"; exit 1 ;;
+          esac
+          version=$(cat VERSION)
+          major=${version%.*}; rest=${version#*.}
+          minor=${rest%.*}; patch=${rest#*.}
+          case "$level" in
+            major) major=$((major+1)); minor=0; patch=0 ;;
+            minor) minor=$((minor+1)); patch=0 ;;
+            patch) patch=$((patch+1)) ;;
+          esac
+          new_version="${major}.${minor}.${patch}"
+          tag="v${new_version}"
+          printf '%s\n' "$new_version" > VERSION
+          echo "version=${new_version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          git add VERSION
+          git commit -m "[skip ci] Bump version to ${new_version}"
+          git tag -a "${tag}" -m "Release ${tag}"
+          git push origin "${tag}"
+          git push
+
+  # Which platforms exist is the ORG's decision (YP6M-3779): P6M_IMAGE_PLATFORMS,
+  # an org-level GitHub variable, defaults to both. Each platform builds on its
+  # NATIVE runner - never qemu: emulated arm64 segfaults Node and runs compiled
+  # languages 10-50x slow (template comment, measured 2026-09-14). An org
+  # without arm runners sets the variable to linux/amd64.
+  platforms:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+    steps:
+      - name: Resolve platform matrix
+        id: resolve
+        run: |
+          PLATFORMS="${{ vars.P6M_IMAGE_PLATFORMS || 'linux/amd64,linux/arm64' }}"
+          MATRIX=$(jq -cn --arg p "$PLATFORMS" '
+            [{platform: "linux/amd64", arch: "amd64", runner: "ubuntu-latest"},
+             {platform: "linux/arm64", arch: "arm64", runner: "ubuntu-24.04-arm"}]
+            | map(select(. as $e | ($p | split(",") | map(gsub("\\s"; ""))) | index($e.platform)))')
+          echo "Platforms: $PLATFORMS -> $MATRIX"
+          if [ "$(echo "$MATRIX" | jq length)" = "0" ]; then
+            echo "::error::P6M_IMAGE_PLATFORMS ('$PLATFORMS') selects no known platform"
+            exit 1
+          fi
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+
+  image:
+    name: Image (${{ matrix.platform }})
+    needs: [build, platforms]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.platforms.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Artifactory Container Registry
+        if: github.ref_name == 'master'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ vars.P6M_ARTIFACTORY_HOSTNAME }}
+          username: ${{ secrets.P6M_ARTIFACTORY_USERNAME }}
+          password: ${{ secrets.P6M_ARTIFACTORY_IDENTITY_TOKEN }}
+
+      # The npm feed credential for stage 1's `npm ci` (see the header):
+      # composed into a temp .npmrc and passed to the Dockerfile's
+      # `--secret id=npmrc` mount - never a build arg, never in a layer,
+      # never in build output. printf per line (no heredoc: YAML block
+      # indentation would leak into the file content).
+      - name: Write the npm feed .npmrc for the build secret
+        env:
+          ARTIFACTORY_NPM_TOKEN: ${{ secrets.ARTIFACTORY_NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/npm"
+          {
+            printf '//ashleyfurniture.jfrog.io/artifactory/api/npm/ashley-npm/:_authToken=%s\n' "$ARTIFACTORY_NPM_TOKEN"
+            printf 'registry=https://ashleyfurniture.jfrog.io/artifactory/api/npm/ashley-npm/\n'
+            printf 'always-auth=true\n'
+          } > "$RUNNER_TEMP/npm/.npmrc"
+          chmod 600 "$RUNNER_TEMP/npm/.npmrc"
+
+      # master pushes BY DIGEST (the publish job assembles the digests into
+      # one multi-arch manifest under the version tag); a dispatch from a
+      # side branch builds only (push resolves false there and publish is
+      # master-gated).
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ env.APP_DIR }}
+          file: ${{ env.APP_DIR }}/Dockerfile
+          platforms: ${{ matrix.platform }}
+          secrets: |
+            id=npmrc,src=${{ runner.temp }}/npm/.npmrc
+          outputs: type=image,name=${{ vars.P6M_ARTIFACTORY_HOSTNAME }}/${{ vars.P6M_ARTIFACTORY_PROJECT }}-docker-local/applications/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=${{ github.ref_name == 'master' }}
+
+      - name: Export digest
+        if: github.ref_name == 'master'
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          echo "${{ steps.build.outputs.digest }}" > "$RUNNER_TEMP/digests/digest-${{ matrix.arch }}.txt"
+
+      - name: Upload digest
+        if: github.ref_name == 'master'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: github.ref_name == 'master'
+    needs: [build, image]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Login to Artifactory Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ vars.P6M_ARTIFACTORY_HOSTNAME }}
+          username: ${{ secrets.P6M_ARTIFACTORY_USERNAME }}
+          password: ${{ secrets.P6M_ARTIFACTORY_IDENTITY_TOKEN }}
+
+      # Assemble the multi-arch manifest under the version tag. The manifest
+      # list's digest IS the sha256 of its canonical bytes - computed from
+      # --raw rather than a Go-template --format, whose double-brace syntax
+      # reads as an unrendered template marker to both ATL and the standards
+      # suite (template comment).
+      - name: Assemble the multi-arch manifest
+        id: manifest
+        run: |
+          REPO="${{ vars.P6M_ARTIFACTORY_HOSTNAME }}/${{ vars.P6M_ARTIFACTORY_PROJECT }}-docker-local/applications/${{ env.IMAGE_NAME }}"
+          TAG="${{ needs.build.outputs.tag }}"
+          SOURCES=$(cat "$RUNNER_TEMP"/digests/digest-*.txt | xargs -n1 printf "${REPO}@%s ")
+          docker buildx imagetools create -t "${REPO}:${TAG}" ${SOURCES}
+          DIGEST="sha256:$(docker buildx imagetools inspect --raw "${REPO}:${TAG}" | sha256sum | cut -d' ' -f1)"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "Multi-arch manifest: ${REPO}:${TAG} @ ${DIGEST}"
+
+      - name: Make Artifacts
+        run: |
+          echo '${{ steps.manifest.outputs.digest }}' | tee digest.txt
+
+      - name: Create Github release
+        uses: ncipollo/release-action@v1
+        with:
+          name: Version ${{ needs.build.outputs.version }}
+          tag: ${{ needs.build.outputs.tag }}
+          makeLatest: true
+          artifacts: "digest.txt"
+          removeArtifacts: true
+          generateReleaseNotes: true
+          body: |
+            Application version: `${{ needs.build.outputs.version }}`
+            Docker image digest: `${{ steps.manifest.outputs.digest }}`
+
+      # Asks the platform to pin the digest in a1p-apps/.platform under
+      # kubernetes/gts-portal/dev (standards section 9a). A green step means
+      # ACCEPTED, not applied - verify the digest landed in the org repo's
+      # kustomization.yaml (README "P6M deployment", verify list).
+      - name: Update Application Manifest
+        uses: p6m-actions/platform-application-manifest-dispatch@v1
+        with:
+          repository: ${{ github.repository }}
+          image-name: ${{ env.IMAGE_NAME }}
+          environment: "dev"
+          digest: ${{ steps.manifest.outputs.digest }}
+          update-manifest-token: ${{ secrets.P6M_UPDATE_MANIFEST_TOKEN }}
+          platform-dispatch-url: ${{ vars.P6M_PLATFORM_DISPATCH_URL }}
+          directory-name: ${{ env.APPLICATION_NAME }}

@@ -1,0 +1,79 @@
+# =============================================================================
+# GTS Portal - dev environment patch (a1p-apps, cluster a1p-apps-dev-<region>;
+# hostnames end .a1p6m.run).
+#
+# Only per-environment values live here. Everything env-neutral is in
+# ../base/application.yaml and must NOT be duplicated lightly: maps in a
+# strategic-merge patch merge key-by-key, but LISTS are replaced whole - the
+# resourceRequirements entry below is restated in full for exactly that
+# reason.
+#
+# TODOs are carried as COMMENTS, not as placeholder values: a key that looks
+# set but points at a nonexistent realm/hostname is the silent failure the
+# standards' TODO discipline exists to prevent. Absent keys keep the app's
+# designed, honest failure modes (see the identity TODO below).
+# =============================================================================
+
+apiVersion: meta.p6m.dev/v1alpha1
+kind: PlatformApplication
+metadata:
+  name: gts-portal
+  namespace: gts-portal
+
+spec:
+  config:
+    # Platform convention marker (the standards' patch example carries it in
+    # every environment). The app itself does not read an ACTIVE_ENV
+    # variable today; kept for parity with the org's other applications.
+    ACTIVE_ENV: "dev"
+
+    # TODO(identity-team): the Keycloak client for the DEV1 hostname is not
+    # registered yet (ticket already drafted by the orchestrator). When it
+    # is, set these three keys for the DEV1 realm:
+    #
+    #   Authentication__Keycloak__Authority: "https://<keycloak-host>/realms/<realm>"
+    #   Authentication__Keycloak__Audience: "<client-id>"
+    #   Authentication__Keycloak__ClientId: "<client-id>"
+    #
+    # The keys are deliberately ABSENT until then: the API boots without
+    # them and the SPA's /api/v1/config bootstrap fetch answers the designed
+    # CONFIGURATION_MISSING 500 envelope (signed-out shell) - a placeholder
+    # value would instead LOOK configured while pointing OIDC at a
+    # nonexistent realm. These are URLs and an id, not secrets (the same
+    # values ship inside every SPA bundle), so they belong in config, not in
+    # the vault. The redirect URI registered on that client must EXACTLY
+    # match the DEV1 ingress hostname (see the hostname TODO below).
+
+    # TODO(dev1-hostname): the DEV1 hostname is assigned by the platform on
+    # the FIRST deploy - no `networking.ingress.hostnames` entry means the
+    # default hostname is generated. After the first deploy, read it from
+    # the cluster (`kubectl -n gts-portal get httproute` on
+    # a1p-apps-dev-<region>) and pin it here, e.g.:
+    #
+    #   networking:
+    #     ingress:
+    #       hostnames:
+    #         - gts-portal.<gateway-kind>.<region>.azure.dev.a1p-apps.a1p6m.run
+    #
+    # Derive the exact shape from an existing HTTPRoute in the same cluster -
+    # do not guess the domain. Once pinned, make the identity team's client
+    # redirect URIs match it exactly.
+
+  # resourceRequirements is a LIST and the CRD defines no guaranteed merge
+  # key for it, so the base entry is restated IN FULL: a partial patch entry
+  # would REPLACE the base list and silently drop dbName. Per-environment
+  # sizing is set here by design (standards "Backing Services").
+  resourceRequirements:
+    - resourceType: postgresql
+      provider: cnpg
+      resourceName: portal
+      parameters:
+        dbName: "gts_portal"
+        # Dev-cluster data is REGENERABLE (throwaway): the standard permits
+        # instances "1" (a single point of failure, no failover) only for
+        # throwaway dev data. stg/prd keep the default of 3.
+        instances: "1"
+        # A database is state that cannot restart freely -> on-demand nodes
+        # (standards "Node Placement"). Restated from base because the list
+        # is replaced, not merged; keep both sides in sync.
+        nodeCapacityType: "on-demand"
