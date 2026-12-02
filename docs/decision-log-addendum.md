@@ -1714,9 +1714,13 @@ app change):
   observed as 12 passing tests followed by 26 "Could not connect to server"
   failures. The script now starts its children through
   `System.Diagnostics.Process` with an OPEN stdin the script holds for its
-  lifetime (draining stdout/stderr to the same log files), so the dev
-  server survives the whole matrix. Interactive terminal runs never saw
-  this because a console's stdin never closes.
+  lifetime, so the dev server survives the whole matrix. Interactive
+  terminal runs never saw this because a console's stdin never closes.
+  (Amended 2026-12-02: the original sentence also credited "draining
+  stdout/stderr" scriptblock handlers - a mechanism that did not survive
+  review. The full matrix did NOT pass through the script until the
+  2026-12-02 fix below; see that entry for the defect and the verified
+  runs.)
 
 ## 2026-12-01 - P6M Phase 2: the `.platform` manifests and the CI deployment pipeline (DEV1)
 
@@ -1817,3 +1821,68 @@ choices that a future task will trip over:
   database (the seeder logs its failure non-fatally), so the honest failure
   before identity registration is a healthy pod whose `/api/v1/config`
   answers `CONFIGURATION_MISSING`.
+
+## 2026-12-02 - E2E harness: the output-drain delegates had no runspace and killed the harness; output redirection moved to cmd (review fix)
+
+The 2026-12-01 "E2E harness robustness" entry above records the held-stdin
+redesign and originally claimed the dev server "survives the whole matrix" -
+written before any script-mediated full run had survived that mechanism.
+The first cut of `Start-HeldProcess` drained the child's
+`RedirectStandardOutput`/`RedirectStandardError` pipes with
+`[System.Diagnostics.DataReceivedEventHandler]` scriptblocks, and .NET
+raises those delegates on THREADPOOL threads, which carry no PowerShell
+runspace: the first line of child output threw "There is no Runspace
+available to run scripts in this thread", the unhandled threadpool
+exception ended the whole PowerShell process (0xE0434352), and the harness
+died before Playwright ever started - reproduced deterministically under
+`pwsh -NoProfile -File`.
+
+- **Output is now redirected by cmd, not .NET.** Every child runs as
+  `cmd /d /c <command> > "<log>" 2>&1`: cmd owns the log-file handle as
+  ordinary OS redirection, `RedirectStandardOutput`/`RedirectStandardError`
+  stay `$false` (no .NET pipes exist at all), and the held stdin remains
+  the only redirected stream - the reason the function exists. The
+  invocation is one raw `.Arguments` string, the single form
+  `ProcessStartInfo` supports on BOTH hosts, so the 2026-12-01
+  `ArgumentList` fallback branch retired with the redesign (the dual-stack
+  `Wait-ForHttp` patch is untouched). One quoting probe matters: a quoted
+  redirect target inside the raw string reaches cmd intact, but a target
+  carried through an argument-joining layer is escaped to `\"` and cmd
+  rejects the line ("The filename, directory name, or volume label syntax
+  is incorrect") - probed both ways on both hosts.
+- **The 5.1 tree-kill was silently broken too.** `Process.Kill($true)`
+  (entireProcessTree) is .NET Core 3.0+ only; under .NET Framework it
+  throws "Cannot find an overload for Kill and the argument count: 1" and
+  the old empty catch leaked the whole child tree on every 5.1 run (probed
+  2026-12-02). `Stop-HeldProcess` now falls back to `taskkill /T /F` when
+  the overload is missing.
+- **A tree kill can shed its leaf.** A pwsh 7 verification run's
+  `Kill($true)` took the API tree but left Vite's node listening on :5173
+  (the cmd -> node(npm) -> cmd -> node(vite) chain walks live parent PIDs,
+  and an intermediate can exit mid-kill). Teardown therefore ends with a
+  port sweep that kills the OWNER of a still-listening port - guarded by
+  the started-here process variables, so a server the script merely
+  adopted is never touched.
+- **And the IPv6 port probe was blind under 5.1.** `Test-PortListening`'s
+  dual-stack probe (cb50b57, validated under pwsh only) cannot work on
+  .NET Framework: a default `TcpClient` is IPv4-only and connecting an
+  IPv6 literal always fails, so the first 5.1 full-matrix attempt sat out
+  its whole 120s Vite wait while vite.log showed the VITE banner and live
+  HMR reloads. The client is now built with the target's address family
+  (probed against a live ::1-only listener: default `False` /
+  family-explicit `True` on 5.1; both `True` on pwsh).
+
+Verified through the script on BOTH hosts after the fix:
+
+- `powershell -ExecutionPolicy Bypass -File scripts\run-e2e.ps1` (5.1):
+  the FULL matrix - **35 passed / 5 skipped / 0 failed** - the first
+  complete script-mediated run.
+- `pwsh -NoProfile -File scripts\run-e2e.ps1 -- --project=desktop-chromium`
+  (7.4): **7 passed / 1 skipped / 0 failed**.
+- Teardown leaves no orphans on either host (both :5000 and :5173 freed,
+  no node/cmd/dotnet survivors), and the redirected logs capture the
+  children: vite.log carries the VITE banner, api.log the API's request
+  log.
+- Untouched-code sanity: backend 209 (33 Weather + 47 Core + 129 Api) and
+  frontend 158 suites green (the README's "164" predates the suite's
+  growth).

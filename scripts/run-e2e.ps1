@@ -47,9 +47,18 @@ New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 function Test-PortListening([int]$Port) {
     # Try BOTH stacks: Vite's default host is `localhost`, which on this
     # workstation answers on ::1 only - 127.0.0.1 is refused while the
-    # server is perfectly reachable (observed 2026-11-18).
+    # server is perfectly reachable (observed 2026-11-18). The client is
+    # built with the TARGET's address family because a DEFAULT TcpClient
+    # under .NET Framework (Windows PowerShell 5.1) is IPv4-only and can
+    # NEVER connect an IPv6 literal: the 2026-12-02 5.1 full-matrix run sat
+    # out its whole 120s Vite wait while vite.log showed the banner and
+    # live HMR reloads (probed: default client False, family-explicit True
+    # against a live ::1 listener). .NET Core (pwsh) picks the family by
+    # itself, which is why the original probe only ever failed on 5.1.
     foreach ($target in @('127.0.0.1', '::1')) {
-        $client = New-Object System.Net.Sockets.TcpClient
+        $family = [System.Net.Sockets.AddressFamily]::InterNetwork
+        if ($target -match ':') { $family = [System.Net.Sockets.AddressFamily]::InterNetworkV6 }
+        $client = New-Object System.Net.Sockets.TcpClient($family)
         try {
             $task = $client.ConnectAsync($target, $Port)
             if ($task.Wait(1000) -and $client.Connected) { return $true }
@@ -110,6 +119,15 @@ if (Test-Path "$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe") {
     # Nothing to repair; dotnet's own error will surface if it is missing.
 }
 
+function ConvertTo-ProcessArgument([string]$Value) {
+    # Quoting rule for pieces of the raw cmd command line: quote only when
+    # the value carries whitespace, and escape embedded double quotes the
+    # way .NET Core's ArgumentList would. Nothing this script passes needs
+    # either half today - the rule is written down so a future argument
+    # that grows spaces cannot silently change how cmd sees the line.
+    if ($Value -match '\s') { '"' + ($Value -replace '"', '\"') + '"' } else { $Value }
+}
+
 function Start-HeldProcess {
     # Start a long-lived child with an OPEN stdin that THIS script holds for
     # its whole lifetime. WHY: the Vite dev server exits when its stdin
@@ -118,63 +136,59 @@ function Start-HeldProcess {
     # the child a closed stdin and the dev server dies silently MID-SUITE
     # (observed 2026-12-01: 12 tests passed, then 26 'Could not connect'
     # failures after Vite vanished; interactive terminal runs never hit it
-    # because the console's stdin never closes). Draining stdout/stderr to
-    # the same log files `Start-Process` used keeps the debugging surface.
+    # because the console's stdin never closes).
+    #
+    # The child is ALWAYS run through `cmd /d /c`, and its output is
+    # captured by CMD-LEVEL REDIRECTION ("> <log> 2>&1" appended to the
+    # command), not by .NET streams. The first cut drained
+    # RedirectStandardOutput/Error pipes with
+    # [System.Diagnostics.DataReceivedEventHandler] scriptblocks - but .NET
+    # raises those delegates on THREADPOOL threads, which carry no
+    # PowerShell runspace, so the first line of child output threw "There
+    # is no Runspace available to run scripts in this thread" and the
+    # unhandled exception killed the whole harness (0xE0434352) before
+    # Playwright ever started (reproduced deterministically under
+    # pwsh -NoProfile -File, fixed 2026-12-02). RedirectStandardOutput/Error
+    # therefore stay $false - no .NET pipes exist at all - and cmd owns the
+    # log file handle as ordinary file redirection, identical on Windows
+    # PowerShell 5.1 and PowerShell 7.
+    #
+    # The whole invocation is one raw .Arguments string: that is the form
+    # ProcessStartInfo supports on BOTH hosts (.NET Framework has no
+    # ArgumentList, which is what the 2026-12-01 fallback branch worked
+    # around - with every child now a single cmd line there is nothing
+    # left to fall back from, so that branch retired with this redesign;
+    # the dual-stack Wait-ForHttp patch is untouched). Because no argument
+    # joiner escapes this string, quoting the log path here is safe
+    # (probed on both hosts 2026-12-02); the log dir lives under $env:TEMP.
     param(
         [string]$FilePath,
         [string[]]$ArgumentList,
         [string]$WorkingDirectory,
-        [string]$StdoutLog,
-        [string]$StderrLog
+        [string]$OutputLog
     )
 
+    $rawCommand = (@($FilePath) + $ArgumentList |
+        ForEach-Object { ConvertTo-ProcessArgument $_ }) -join ' '
+
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = $FilePath
-    # 5.1 compatibility: Windows PowerShell runs on .NET Framework, where
-    # ProcessStartInfo has NO ArgumentList (added in .NET Core 2.1). Under
-    # 5.1, $psi.ArgumentList is $null and .Add() throws "cannot call a
-    # method on a null-valued expression" (observed 2026-12-01). Join into
-    # .Arguments there; the argument shapes this script uses (cmd /c npm,
-    # dotnet run) carry no embedded quotes.
-    if ($null -ne $psi.ArgumentList) {
-        foreach ($argument in $ArgumentList) { [void]$psi.ArgumentList.Add($argument) }
-    } else {
-        $psi.Arguments = ($ArgumentList | ForEach-Object {
-            if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
-        }) -join ' '
-    }
+    $psi.FileName = $env:COMSPEC
+    $psi.Arguments = "/d /c $rawCommand > `"$OutputLog`" 2>&1"
     $psi.WorkingDirectory = $WorkingDirectory
     $psi.UseShellExecute = $false
-    $psi.RedirectStandardInput = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardInput = $true    # THE held stdin (see above)
+    $psi.RedirectStandardOutput = $false  # cmd-level redirection instead
+    $psi.RedirectStandardError = $false   # (2>&1 merges stderr into the log)
 
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $psi
     [void]$process.Start()
 
-    # Drain the output pipes line-by-line into the log files (an undrained
-    # full pipe would block the child) - same files Start-Process wrote.
-    $outHandler = [System.Diagnostics.DataReceivedEventHandler] {
-        param($sender, $eventArgs)
-        if ($null -ne $eventArgs.Data) {
-            Add-Content -Path $StdoutLog -Value $eventArgs.Data -ErrorAction SilentlyContinue
-        }
-    }
-    $errHandler = [System.Diagnostics.DataReceivedEventHandler] {
-        param($sender, $eventArgs)
-        if ($null -ne $eventArgs.Data) {
-            Add-Content -Path $StderrLog -Value $eventArgs.Data -ErrorAction SilentlyContinue
-        }
-    }
-    $process.add_OutputDataReceived($outHandler)
-    $process.add_ErrorDataReceived($errHandler)
-    [void]$process.BeginOutputReadLine()
-    [void]$process.BeginErrorReadLine()
-
-    # Hold the stdin StreamWriter in script scope for the script's lifetime:
-    # if it were finalized, the pipe would close and Vite would see EOF.
-    $script:heldStdin = $process.StandardInput
+    # Hold the stdin StreamWriters in script scope for the script's
+    # lifetime: if one were finalized, its pipe would close and Vite would
+    # see EOF. Both children are held (an array) so starting the second
+    # cannot drop the first one's StreamWriter to the finalizer.
+    $script:heldStdins = @($script:heldStdins) + $process.StandardInput
 
     return $process
 }
@@ -182,10 +196,31 @@ function Start-HeldProcess {
 function Stop-HeldProcess {
     param($Process)
     if ($Process -and -not $Process.HasExited) {
-        # Kill the whole tree (cmd.exe -> npm -> node -> vite/dotnet), the
-        # same thing the previous taskkill /T did.
-        try { $Process.Kill($true) | Out-Null } catch { }
+        # Kill the whole tree (cmd.exe -> npm -> node -> vite, and
+        # cmd.exe -> dotnet run -> Portal.Api): with cmd in the chain for
+        # both children the kill reaches the real servers.
+        # Kill(entireProcessTree) is .NET Core 3.0+ ONLY - on Windows
+        # PowerShell 5.1 (.NET Framework) it throws "Cannot find an
+        # overload for Kill and the argument count: 1" (probed 2026-12-02)
+        # and the old empty catch silently leaked the whole tree on every
+        # 5.1 run, so fall back to the taskkill /T /F this replaced.
+        try {
+            $Process.Kill($true) | Out-Null
+        } catch {
+            taskkill /PID $Process.Id /T /F 2>$null | Out-Null
+        }
     }
+}
+
+function Stop-StragglerListener([int]$Port) {
+    # A tree kill walks live parent PIDs, and the cmd -> node(npm) ->
+    # cmd -> node(vite) chain has been observed to shed its leaf mid-kill
+    # (2026-12-02: a pwsh 7 run's Kill($true) took the API tree but left
+    # Vite's node listening on :5173). Kill the port's OWNER directly so
+    # teardown never leaves a started server behind.
+    Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty OwningProcess -Unique |
+        ForEach-Object { try { Stop-Process -Id $_ -Force -ErrorAction Stop } catch { } }
 }
 
 $startedCompose = $false
@@ -217,7 +252,7 @@ try {
         $apiProcess = Start-HeldProcess -FilePath 'dotnet' `
             -ArgumentList @('run', '--project', 'backend/src/Portal.Api', '--launch-profile', 'http') `
             -WorkingDirectory $repoRoot `
-            -StdoutLog $apiLog -StderrLog (Join-Path $logDir 'api.err.log')
+            -OutputLog $apiLog
         Wait-ForHttp -Url 'http://localhost:5000/api/v1/subapps' -TimeoutSeconds 120 -What 'API'
     }
 
@@ -227,12 +262,13 @@ try {
     } else {
         Write-Host 'starting the frontend (npm run dev)...'
         $viteLog = Join-Path $logDir 'vite.log'
-        # cmd /c npm: .cmd files are shell scripts; going through cmd keeps
-        # the stdin chain (held open above) flowing down to node/vite.
-        $viteProcess = Start-HeldProcess -FilePath "$env:COMSPEC" `
-            -ArgumentList @('/c', 'npm run dev') `
+        # npm is a .cmd shim: Start-HeldProcess runs the child through cmd,
+        # which both resolves it and keeps the held stdin chain flowing
+        # down to node/vite.
+        $viteProcess = Start-HeldProcess -FilePath 'npm' `
+            -ArgumentList @('run', 'dev') `
             -WorkingDirectory $frontendDir `
-            -StdoutLog $viteLog -StderrLog (Join-Path $logDir 'vite.err.log')
+            -OutputLog $viteLog
         $deadline = (Get-Date).AddSeconds(120)
         while (-not (Test-PortListening 5173) -and (Get-Date) -lt $deadline) {
             Start-Sleep -Seconds 2
@@ -252,7 +288,12 @@ try {
     # --- 5. tear down ONLY what this script started --------------------------
     Stop-HeldProcess -Process $apiProcess
     Stop-HeldProcess -Process $viteProcess
-    $script:heldStdin = $null
+    $script:heldStdins = @()
+    # The straggler sweep is GUARDED by the started-here variables: a server
+    # this script merely ADOPTED (reused) must never be killed.
+    Start-Sleep -Seconds 2   # give the tree kills a moment to land
+    if ($apiProcess) { Stop-StragglerListener -Port 5000 }
+    if ($viteProcess) { Stop-StragglerListener -Port 5173 }
     if ($startedCompose) {
         Write-Host 'stopping the compose stack this script started...'
         Push-Location $repoRoot
