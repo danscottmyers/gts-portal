@@ -1971,3 +1971,26 @@ The UA string's `contact:` structure is unchanged; the README's org-side
 checklist item moves to resolved and the config-keys bullet states the
 value. `kubectl kustomize` renders verified clean for dev/stg/prd after the
 edit.
+
+## 2026-12-02 - Repo landing: personal account first, org transfer to follow
+
+The deployment repo exists at `danscottmyers/gts-portal` (the user's
+personal GitHub account) rather than `a1p-apps/gts-portal` — the org repo
+was not yet creatable when the push was ready, and the user designated the
+personal repo as the landing point. Consequences, stated plainly:
+
+- `ci.yml` quality gates run unchanged — they need no org context.
+- `build.yaml`'s version cut and image build also run, but the publish
+  step will fail at the Artifactory login: org-level secrets
+  (`P6M_ARTIFACTORY_*`) do not reach personal-account repos, and secret
+  values cannot be copied out of an org. The stranded `v0.1.1` tag and
+  its recovery (delete the tag, re-run) are documented in the README.
+- The digest dispatch cannot run until the repo sits in `a1p-apps` with
+  the platform-team secrets and `.platform` onboarding in place.
+
+Plan: when the platform team creates (or grants) the org repo, this
+repository transfers into `a1p-apps` (GitHub transfer; the old URL
+redirects) or the same history is re-pushed there; the org-level secrets
+and variables then take over and the first real image publish + dispatch
+proceeds. The local repo's `origin` points at the personal repo until
+then.
