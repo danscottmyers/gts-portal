@@ -487,8 +487,9 @@ marker; the app does not read it) and will carry the per-env Keycloak values:
   500 envelope, the SPA shell stays signed out. A placeholder value would
   look configured while pointing OIDC at a nonexistent realm.
 - `Weather__NwsUserAgent` — REQUIRED (options validation fails the boot
-  without it), env-neutral, set in **base** with a `TODO(confirm-contact)`
-  placeholder contact address.
+  without it), env-neutral, set in **base**; the contact address is
+  resolved — `dmyers@ashleyfurniture.com`, user-confirmed 2026-12-02, no
+  placeholder remains.
 - The ingress hostname is **default-generated on the first deploy** (no
   `hostnames` entry); pin it in the dev patch afterwards, read from the
   cluster's HTTPRoute — never guessed.
@@ -517,9 +518,9 @@ marker; the app does not read it) and will carry the per-env Keycloak values:
   `spec.secrets` block with `admins` = the **owning team's Entra group
   object IDs** (display name in a trailing comment) — the platform-team
   group used by other apps must not own this app's vault.
-- [ ] **`Weather__NwsUserAgent` contact** — replace the
-  `TODO-confirm-contact` placeholder with a real team mailbox before the
-  first deploy.
+- [x] **`Weather__NwsUserAgent` contact** — resolved (2026-12-02): the
+  user-agent carries `contact: dmyers@ashleyfurniture.com` (user-confirmed);
+  no placeholder remains.
 
 ### After the first deploy (verify, don't assume)
 

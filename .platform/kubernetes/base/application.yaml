@@ -42,10 +42,9 @@ spec:
     # without it - the user agent weather.gov asks callers to identify
     # themselves with. Env-neutral (it names the app, not the environment),
     # so it lives in base rather than per-env patches.
-    # TODO(confirm-contact): replace the placeholder contact with the owning
-    # team's real mailbox before the first deploy - NWS asks for a
-    # contactable identity in the UA string.
-    Weather__NwsUserAgent: "GTS-Portal-Weather/1.0 (Ashley GTS Portal; contact: TODO-confirm-contact@ashleyfurniture.com)"
+    # Contact: dmyers@ashleyfurniture.com (user-confirmed 2026-12-02,
+    # decision log) - NWS asks for a contactable identity in the UA string.
+    Weather__NwsUserAgent: "GTS-Portal-Weather/1.0 (Ashley GTS Portal; contact: dmyers@ashleyfurniture.com)"
 
   deployment:
     # PLACEHOLDER - the SHORT name only (standards section 9a). The platform

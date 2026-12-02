@@ -1960,3 +1960,14 @@ commit and `v<version>` tag behind; recovery is delete the tag and re-run
   byte-copy of the vetted skill template; forking it for one hardening is a
   tradeoff to weigh when the first real secret arrives (until then
   `ALLOWED_KEYS` is empty and every push is refused anyway).
+
+## 2026-12-02 - `Weather__NwsUserAgent` contact set (user-confirmed)
+
+The base manifest's `TODO(confirm-contact)` placeholder address is replaced
+with `dmyers@ashleyfurniture.com` - the user's confirmed choice for the
+contactable identity NWS asks the User-Agent to carry (the 2026-12-01 P6M
+Phase 2 entry marked the replacement as required before the first deploy).
+The UA string's `contact:` structure is unchanged; the README's org-side
+checklist item moves to resolved and the config-keys bullet states the
+value. `kubectl kustomize` renders verified clean for dev/stg/prd after the
+edit.
