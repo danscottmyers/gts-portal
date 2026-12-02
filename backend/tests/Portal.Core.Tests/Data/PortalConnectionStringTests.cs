@@ -199,6 +199,7 @@ public class PortalConnectionStringTests
     [InlineData("\tpass\t")]
     [InlineData("pa\u0001ss")]
     [InlineData("pa\u001Bss")]
+    [InlineData("pa\nss")]
     public void Whitespace_and_control_characters_are_quoted_so_the_value_round_trips(string password)
     {
         // Observed BCL parser behavior on the target runtime (.NET 8): an
