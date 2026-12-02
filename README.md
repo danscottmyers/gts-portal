@@ -214,7 +214,7 @@ what CI's `backend` job runs):
 dotnet test backend/GTS.Portal.sln --filter "RequiresDocker!=true"
 ```
 
-211 tests (33 Weather, 54 Core, 124 Api — the 2026-12-01 platform-readiness
+212 tests (33 Weather, 55 Core, 124 Api — the 2026-12-01 platform-readiness
 work added the connection-string resolver tests to Core and the config/
 health/merged-serve suites to Api; the 2026-12-02 review fixes added the
 partial-injection message and escape-quoting cases). The five Docker-gated
@@ -230,7 +230,7 @@ dotnet test backend/tests/Portal.Api.Tests --filter "RequiresDocker=true"
 5 tests: auto-migrate + seed, unique-index enforcement, the `timestamptz`
 round-trip, grant/revoke/audit over real SQL, and the concurrent-PUT race.
 Without a running engine those five fail at container start — so the
-unfiltered run (`dotnet test backend/GTS.Portal.sln`, 216 tests) requires
+unfiltered run (`dotnet test backend/GTS.Portal.sln`, 217 tests) requires
 Docker too; on a Docker-less machine stick to the filtered default above.
 
 Coverage with the gate:
@@ -243,7 +243,7 @@ pwsh scripts/check-coverage.ps1 -ReportsPath backend/TestResults
 The checker unions the per-project cobertura reports and enforces the floors
 once, repo-wide: **80% statements/lines, 75% branches, 80% functions**
 (exit 0 pass, 1 floor missed, 2 misconfiguration). Current numbers:
-**96.0% / 87.5% / 95.5%** (the filtered run above - the Docker-gated
+**96.1% / 88.6% / 95.5%** (the filtered run above - the Docker-gated
 confirmation tests are not collected here; coverage floors stay enforced
 once, repo-wide). It also prints the critical-surface classes
 (permission resolution, auth policies) against the 95% target — reported
